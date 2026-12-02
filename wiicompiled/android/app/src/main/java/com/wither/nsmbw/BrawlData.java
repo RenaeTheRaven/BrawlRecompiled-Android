@@ -64,6 +64,8 @@ final class BrawlData {
 
     static Fighter byKind(int kind) {
         if (kind == 0x10) kind = 0x0f;  // Nana: the second Ice Climber
+        if (kind == 0x30) kind = 0x0b;  // Giga Bowser: Bowser's Final Smash form
+        if (kind == 0x31) kind = 0x15;  // Wario-Man: Wario's Final Smash form
         for (Fighter f : FIGHTERS) if (f.kind == kind) return f;
         return null;
     }
@@ -77,6 +79,7 @@ final class BrawlData {
 
     static String nameOf(int kind) {
         if (kind == 0x30) return "Giga Bowser";
+        if (kind == 0x31) return "Wario-Man";
         final Fighter f = byKind(kind);
         return f != null ? f.name : "Fighter " + kind;
     }
