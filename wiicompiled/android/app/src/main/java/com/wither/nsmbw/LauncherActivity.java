@@ -76,7 +76,7 @@ public final class LauncherActivity extends Activity {
         final boolean asked = launch != null && (launch.getBooleanExtra(EXTRA_SHOW_START_MENU, false)
                 || launch.getBooleanExtra(EXTRA_RESTART_GAME, false));
         if (savedInstanceState == null && !asked && settings.skipStartMenu() && AppFiles.gameReady(this)) {
-            startActivity(new Intent(this, GameActivity.class));
+            Screens.startGame(this);
             overridePendingTransition(0, 0);
             finish();
             return;
@@ -107,7 +107,7 @@ public final class LauncherActivity extends Activity {
         column.addView(status);
 
         play = button("Play");
-        play.setOnClickListener(v -> startActivity(new Intent(this, GameActivity.class)));
+        play.setOnClickListener(v -> Screens.startGame(this));
         column.addView(play);
 
         skip = button("");
@@ -192,7 +192,7 @@ public final class LauncherActivity extends Activity {
         }
         intent.removeExtra(EXTRA_RESTART_GAME);
         status.setText("Starting the LAN game...");
-        main.postDelayed(() -> startActivity(new Intent(this, GameActivity.class)), 700);
+        main.postDelayed(() -> Screens.startGame(this), 700);
     }
 
     @Override

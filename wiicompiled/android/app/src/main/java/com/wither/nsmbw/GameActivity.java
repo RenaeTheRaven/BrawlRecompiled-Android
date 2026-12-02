@@ -75,6 +75,9 @@ public final class GameActivity extends SDLActivity
             Toast.makeText(this, "Could not prepare the game's files: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
         super.onCreate(savedInstanceState);
+        final android.hardware.display.DisplayManager displays =
+                getSystemService(android.hardware.display.DisplayManager.class);
+        if (displays != null) displays.registerDisplayListener(displayListener, focusHandler);
         nativeReady = !SDLActivity.mBrokenLibraries;
         if (nativeReady) {
             nativeSetDeviceName(deviceName());
@@ -152,7 +155,13 @@ public final class GameActivity extends SDLActivity
     private boolean resumed;
     private final android.os.Handler focusHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable reclaimFocus = () -> {
-        if (!resumed || isFinishing()) return;
+        // Split screen / freeform: the other app's focus is the player's choice, not a stray touch.
+        if (!resumed || isFinishing() || getDisplay() == null || isInMultiWindowMode()) return;
+        relaunchOn(getDisplay().getDisplayId(), "took the controller focus back from the other screen");
+    };
+
+    /** Brings this activity to the front of its display (only its own: see followDisplays). */
+    private void relaunchOn(int displayId, String why) {
         // Re-launching this (singleTask) activity on its own display makes that display the focused one again;
         // moveTaskToFront alone leaves focus where it is when the task is already on top of its display.
         try {
@@ -160,24 +169,65 @@ public final class GameActivity extends SDLActivity
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                             | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION);
             final android.app.ActivityOptions options = android.app.ActivityOptions.makeBasic();
-            if (getDisplay() != null) options.setLaunchDisplayId(getDisplay().getDisplayId());
+            options.setLaunchDisplayId(displayId);
             startActivity(again, options.toBundle());
-            Log.i(TAG, "took the controller focus back from the other screen");
+            Log.i(TAG, why + " (display " + displayId + ")");
         } catch (RuntimeException e) {
-            Log.w(TAG, "cannot take the focus back", e);
+            Log.w(TAG, "cannot bring the game to display " + displayId, e);
         }
-    };
+    }
+
+    // An external screen (USB-C, a dock) plugged in while playing closes the companion. The game itself can't follow
+    // it: Android starts a second instance on the new display rather than moving this one, and the runtime starts
+    // once per process, so the game opens there on its next start (Screens.startGame). Unplugged, the companion
+    // returns on a built-in second screen.
+    private final Runnable followDisplays = this::followDisplays;
+    private boolean toldExternal;
+
+    private void followDisplays() {
+        if (isFinishing()) return;
+        final android.view.Display external = Screens.external(this);
+        if (external != null) {
+            if (companion != null) {
+                companion.dismiss();
+                companion = null;
+            }
+            if (getDisplay() != null && getDisplay().getDisplayId() != external.getDisplayId() && !toldExternal) {
+                toldExternal = true;
+                Toast.makeText(this, "External screen connected: the game opens on it the next time you start it.",
+                        Toast.LENGTH_LONG).show();
+            }
+        } else if (resumed) {
+            showCompanion();
+        }
+        // A display coming or going moves Android's focused display (to the new screen, or to Cocoon on the Thor's
+        // bottom screen), which takes the controller with it: bring the focus back to the game's own screen.
+        if (resumed && !isInMultiWindowMode() && getDisplay() != null) {
+            relaunchOn(getDisplay().getDisplayId(), "took the controller focus back after a screen change");
+        }
+    }
+
+    private final android.hardware.display.DisplayManager.DisplayListener displayListener =
+            new android.hardware.display.DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int displayId) { followSoon(); }
+                @Override public void onDisplayRemoved(int displayId) { followSoon(); }
+                @Override public void onDisplayChanged(int displayId) {}
+            };
+
+    private void followSoon() {
+        focusHandler.removeCallbacks(followDisplays);
+        focusHandler.postDelayed(followDisplays, 700);
+    }
 
     // Bottom-screen companion (match HUD, moves, controls) on the device's other screen, if it has one.
     private CompanionPresentation companion;
 
     private void showCompanion() {
         if (companion != null || getDisplay() == null) return;
-        final android.hardware.display.DisplayManager dm = getSystemService(android.hardware.display.DisplayManager.class);
-        if (dm == null) return;
-        final int own = getDisplay().getDisplayId();
-        for (android.view.Display d : dm.getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
-            if (d.getDisplayId() == own) continue;
+        // An external screen shows the game only: no companion anywhere while one is connected.
+        if (Screens.external(this) != null) return;
+        final android.view.Display d = Screens.builtInSecond(this, getDisplay().getDisplayId());
+        if (d != null) {
             try {
                 companion = new CompanionPresentation(this, d);
                 companion.show();
@@ -186,7 +236,6 @@ public final class GameActivity extends SDLActivity
                 Log.w(TAG, "cannot show the companion on display " + d.getDisplayId(), e);
                 companion = null;
             }
-            return;
         }
     }
 
@@ -298,6 +347,10 @@ public final class GameActivity extends SDLActivity
         if (multicastLock != null && multicastLock.isHeld()) {
             multicastLock.release();
         }
+        focusHandler.removeCallbacks(followDisplays);
+        final android.hardware.display.DisplayManager displays =
+                getSystemService(android.hardware.display.DisplayManager.class);
+        if (displays != null) displays.unregisterDisplayListener(displayListener);
         super.onDestroy();
         if (isFinishing()) {
             // The runtime starts once per process; the next start must get a fresh one.

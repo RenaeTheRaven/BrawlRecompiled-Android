@@ -9,7 +9,8 @@ import android.util.Log;
  * The app's settings (Display and Controls), on the start menu. They are saved to the app's
  * preferences and written to Config.toml before every start; the game's own settings window (the
  * gear on the save file screen and the pause menus) changes resolution, aspect and the FPS counter
- * while playing, and the app keeps those choices.
+ * while playing, and the app keeps those choices. Mods picks the SD card build that loads (Config.toml
+ * [mods] sd_codes, which the game reads at start).
  */
 final class SettingsMenu {
     private static final String TAG = "NSMBW";
@@ -27,12 +28,13 @@ final class SettingsMenu {
     }
 
     private void showMain() {
-        final String[] items = {"Display", "Controls"};
+        final String[] items = {"Display", "Controls", "Mods: " + currentModLabel()};
         new AlertDialog.Builder(activity)
                 .setTitle("Settings")
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) showDisplayMenu();
-                    else showControlsMenu();
+                    else if (which == 1) showControlsMenu();
+                    else showModsMenu();
                 })
                 .setNegativeButton("Done", null)
                 .show();
@@ -177,6 +179,60 @@ final class SettingsMenu {
                         default: settings.setHaptics(!settings.haptics()); break;
                     }
                     showControlsMenu();
+                })
+                .setNegativeButton("Back", (dialog, which) -> showMain())
+                .show();
+    }
+
+    private String currentModLabel() {
+        String chosen = "";
+        try {
+            chosen = AppFiles.modBuild(activity);
+        } catch (Exception e) {
+            Log.w(TAG, "could not read the mod choice", e);
+        }
+        if (chosen.equals("vanilla")) return "Vanilla Brawl";
+        if (!chosen.isEmpty()) return AppFiles.modBuildLabel(chosen);
+        final java.util.List<String> builds = AppFiles.modBuilds(activity);
+        return builds.isEmpty() ? "None installed" : "Auto (" + AppFiles.modBuildLabel(builds.get(0)) + ")";
+    }
+
+    /** Which build runs: the first one on the SD card, one picked by name, or the game without mods. */
+    private void showModsMenu() {
+        final java.util.List<String> builds = AppFiles.modBuilds(activity);
+        String chosen = "";
+        try {
+            chosen = AppFiles.modBuild(activity);
+        } catch (Exception e) {
+            Log.w(TAG, "could not read the mod choice", e);
+        }
+        final java.util.List<String> values = new java.util.ArrayList<>();
+        final java.util.List<String> labels = new java.util.ArrayList<>();
+        values.add("");
+        labels.add(builds.isEmpty() ? "Auto: no builds yet (copy a mod's Wii SD folder, such as rex_, into "
+                + "Android/data/" + activity.getPackageName() + "/files/SD)"
+                : "Auto: the first build (" + AppFiles.modBuildLabel(builds.get(0)) + ")");
+        values.add("vanilla");
+        labels.add("Vanilla Brawl (no mods)");
+        for (String b : builds) {
+            values.add(b);
+            final String name = AppFiles.modBuildLabel(b);
+            labels.add(name.equals(b) ? b : name + "  ·  SD/" + b);
+        }
+        if (!values.contains(chosen)) {  // a build that was removed: the game falls back to the first one
+            values.add(chosen);
+            labels.add(AppFiles.modBuildLabel(chosen) + " (missing)");
+        }
+        new AlertDialog.Builder(activity)
+                .setTitle("Mods")
+                .setSingleChoiceItems(labels.toArray(new String[0]), values.indexOf(chosen), (dialog, which) -> {
+                    try {
+                        AppFiles.setModBuild(activity, values.get(which));
+                    } catch (Exception e) {
+                        Log.e(TAG, "could not save the mod choice", e);
+                    }
+                    dialog.dismiss();
+                    showMain();
                 })
                 .setNegativeButton("Back", (dialog, which) -> showMain())
                 .show();

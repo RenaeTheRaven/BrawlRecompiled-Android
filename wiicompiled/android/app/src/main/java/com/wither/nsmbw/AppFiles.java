@@ -149,6 +149,84 @@ final class AppFiles {
         writeText(config, text + keptSections(config));
     }
 
+    /** The SD card folder Config.toml's [mods] sd_codes names: "" = the first build found, "vanilla" = no mods. */
+    static String modBuild(Context context) throws IOException {
+        final File config = new File(dataDir(context), "Config.toml");
+        if (!config.isFile()) return "";
+        boolean inMods = false;
+        for (String line : readAll(config).split("\n")) {
+            final String t = line.trim();
+            if (t.startsWith("[") && t.endsWith("]")) {
+                inMods = t.substring(1, t.length() - 1).trim().equals("mods");
+            } else if (inMods && t.startsWith("sd_codes")) {
+                final int eq = t.indexOf('=');
+                if (eq < 0) continue;
+                String v = t.substring(eq + 1).trim();
+                if (v.length() >= 2 && (v.charAt(0) == '\'' || v.charAt(0) == '"')) v = v.substring(1, v.length() - 1);
+                return v;
+            }
+        }
+        return "";
+    }
+
+    /** Writes [mods] sd_codes, keeping the rest of Config.toml (the game's own menu writes the same key). */
+    static void setModBuild(Context context, String build) throws IOException {
+        final File config = new File(dataDir(context), "Config.toml");
+        final StringBuilder out = new StringBuilder();
+        if (config.isFile()) {
+            boolean inMods = false;
+            for (String line : readAll(config).split("\n", -1)) {
+                final String t = line.trim();
+                if (t.startsWith("[") && t.endsWith("]")) inMods = t.substring(1, t.length() - 1).trim().equals("mods");
+                if (!inMods) out.append(line).append('\n');
+            }
+        }
+        while (out.length() > 1 && out.charAt(out.length() - 1) == '\n' && out.charAt(out.length() - 2) == '\n')
+            out.setLength(out.length() - 1);
+        out.append("\n[mods]\nsd_codes = '").append(build.replace("'", "")).append("'\n");
+        writeText(config, out.toString());
+    }
+
+    /**
+     * The mod builds on the SD card: folders of UserData/SD holding RSBE01.GCT (rex_, Project+, P+Ex...),
+     * also one level down for a download unpacked into a folder of its own. Paths are relative to SD.
+     */
+    static java.util.List<String> modBuilds(Context context) {
+        final java.util.List<String> builds = new java.util.ArrayList<>();
+        final File sd = new File(dataDir(context), "SD");
+        final File[] top = sd.listFiles(File::isDirectory);
+        if (top == null) return builds;
+        java.util.Arrays.sort(top);
+        for (File dir : top) {
+            if (hasCodes(dir)) { builds.add(dir.getName()); continue; }
+            final File[] inner = dir.listFiles(File::isDirectory);
+            if (inner == null) continue;
+            java.util.Arrays.sort(inner);
+            for (File sub : inner) if (hasCodes(sub)) builds.add(dir.getName() + "/" + sub.getName());
+        }
+        return builds;
+    }
+
+    private static boolean hasCodes(File dir) {
+        final String[] names = dir.list();
+        if (names == null) return false;
+        for (String n : names) if (n.equalsIgnoreCase("RSBE01.GCT")) return true;
+        return false;
+    }
+
+    /** A build's name as players know it, from its usual SD card folder. */
+    static String modBuildLabel(String folder) {
+        final String leaf = folder.substring(folder.lastIndexOf('/') + 1);
+        switch (leaf.toLowerCase(Locale.ROOT)) {
+            case "rex_": return "Super Smash REX";
+            case "project+": return "Project+";
+            case "p+ex": return "Project+Ex";
+            case "minusery": return "Brawl Minus";
+            case "legacyxp": return "Legacy XP";
+            default: return folder;
+        }
+    }
+
     /** Tables of the old Config.toml the app doesn't write (the game's own: keyboard keybinds...). */
     private static final java.util.Set<String> APP_TABLES =
             new java.util.HashSet<>(java.util.Arrays.asList("video", "audio", "network", "discord", "paths"));
@@ -231,6 +309,10 @@ final class AppFiles {
         } catch (IOException e) {
             return "";
         }
+    }
+
+    private static String readAll(File file) throws IOException {
+        return new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
     }
 
     private static void writeText(File file, String text) throws IOException {
