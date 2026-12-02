@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Extract the data partition of a Wii .wbfs into a Dolphin-style folder (sys/, files/).
-Usage: extract_wbfs.py game.wbfs outdir     Needs: pip install cryptography"""
+"""Extract the data partition of a Wii .wbfs (or a plain .iso) into a Dolphin-style folder (sys/, files/).
+Usage: extract_wbfs.py game.wbfs|game.iso outdir     Needs: pip install cryptography"""
 import os, struct, sys
 
 COMMON_KEY = bytes.fromhex("EBE42A225E8593E448D9C5457381AAF7")  # retail Wii common key (index 0)
@@ -30,12 +30,34 @@ class Wbfs:
             w = self.wlba[i] if i < len(self.wlba) else 0
             if w:
                 self.f.seek(w * self.blk + o)
-                out += self.f.read(c)
+                got = self.f.read(c)
+                if len(got) < c:
+                    sys.exit("error: the image ends early: if it is split (.wbfs + .wbf1...), join the parts first")
+                out += got
             else:
                 self.holes += 1
                 out += bytes(c)
             off += c; n -= c
         return bytes(out)
+
+class Iso:
+    """A plain (unscrubbed, uncompressed) Wii disc image: offsets are file offsets."""
+    def __init__(self, path):
+        self.f = open(path, "rb")
+        assert self.f.read(0x20)[0x18:0x1C] == bytes.fromhex("5D1C9EA3"), "not a Wii disc image"
+        self.holes = 0
+
+    def read(self, off, n):
+        self.f.seek(off)
+        data = self.f.read(n)
+        if len(data) < n:
+            self.holes += 1
+            data += bytes(n - len(data))
+        return data
+
+def open_disc(path):
+    with open(path, "rb") as f:
+        return Wbfs(path) if f.read(4) == b"WBFS" else Iso(path)
 
 class Partition:
     def __init__(self, disc, off):
@@ -59,7 +81,7 @@ class Partition:
         return bytes(out)
 
 def main(src, dst):
-    disc = Wbfs(src)
+    disc = open_disc(src)
     gid = disc.read(0, 6)
     parts = []
     for g in range(4):

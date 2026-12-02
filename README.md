@@ -1,4 +1,64 @@
-# Brawl Recompiled
+# Brawl Recompiled for Android
+
+An unofficial Android build of [Brawl Recompiled](https://github.com/josiahg2502-glitch/BrawlRecompiled) by
+JosiahG: **Super Smash Bros. Brawl** statically recompiled to native ARM64 code with
+[WiiCompiled](https://github.com/patchzyy/Wiicompiled), no emulator. Made for Android handhelds (tested on the
+AYN Thor) and phones with a controller. All the credit for the port itself goes to JosiahG and the WiiCompiled
+authors; this fork adds the Android app and its features. If you are JosiahG and want this taken down, open an
+issue and it will be.
+
+**No game data or game code is included, and no APK is published.** You build the app yourself from your own copy
+of the game (USA, RSBE01): the build translates the game's code from your disc, so the APK it makes contains that
+code and is for you alone. Don't share it.
+
+### Android features
+
+- Runs natively on arm64 Android 11+ with Vulkan; any controller works as a GameCube controller
+- Dual-screen handhelds (AYN Thor): a companion on the bottom screen with a live match HUD (damage, stocks, the
+  match clock, CPU labels) and every fighter's special moves and the controls; touching it never takes the
+  controller away from the game
+- External screens (USB-C, docks): the game starts on the external screen, with no companion; unplugged, it comes
+  back to the device without restarting
+- Mods: Settings > Mods picks Auto, Vanilla Brawl or one SD card build (REX, Project+, Project+Ex, Brawl Minus,
+  Legacy XP); copy a build's Wii SD folder (e.g. `rex_`) into `Android/data/local.brawlrecompiled/files/SD`
+- Single-screen devices (AYN Odin, Retroid Pocket, phones) just run the game
+
+### Building the APK (Windows or Linux PC)
+
+You need your own Brawl disc (USA, RSBE01) as a `.wbfs` (split `.wbf1` parts are joined automatically), a plain
+`.iso`, or a folder from Dolphin's *Extract Entire Disc* (convert `.rvz`/`.wia`/`.ciso` to `.iso` in Dolphin first),
+an x86-64 PC with 8 GB of RAM or more, about 25 GB of free space, and Python 3.9+ (the Windows launcher offers to
+install it).
+
+1. Download this repository (*Code > Download ZIP*, or `git clone`) and unpack it somewhere with a short path
+   (on Windows, e.g. `C:\BrawlAndroid`).
+2. Start the builder: **`Build for Android.cmd`** on Windows, **`build-for-android.sh`** on Linux. It opens in your
+   browser (it runs on your PC only).
+3. Pick your copy of Brawl, accept the Android SDK license terms, and press **Build the app**.
+4. Plug in your device with USB debugging on and press **Install**.
+
+The first build downloads its tools into `toolchain/` (Android SDK + NDK, CMake, Ninja, JDK 21, Gradle, .NET 8;
+about 3 GB), then translates and compiles the game: about an hour of CPU time, 15 to 40 minutes on most PCs. Logs
+go to `build-logs/`. Without the GUI: `python tools/android-builder/builder.py <disc> --accept-android-licenses`.
+
+On first start the app asks for the game's files: copy the extracted disc folder (the build leaves one in
+`Disc/DATA`), or a zip of it, to the device and pick it. Your saves stay in the app's folder.
+
+A build that runs on the device itself, so a shareable APK can build the game from your disc without a PC, is in
+the works.
+
+### Licenses
+
+WiiCompiled (`wiicompiled/`) is GPL-3.0, and so are this fork's Android additions. The rest of Brawl Recompiled
+(the PC launcher, server and tools) is JosiahG's and has no license of its own; it is kept here as it is upstream.
+The modules are linked with addresses from [doldecomp/brawl](https://github.com/doldecomp/brawl) (CC0), which the
+build downloads.
+
+---
+
+*The original README for the PC version follows.*
+
+## Brawl Recompiled (PC)
 
 A native PC port of **Super Smash Bros. Brawl** (Wii, 2008), made by statically recompiling the game's PowerPC code
 (main.dol and all 126 `.rel` modules) to C++ with [WiiCompiled](https://github.com/patchzyy/Wiicompiled). No
