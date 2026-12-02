@@ -208,7 +208,11 @@ std::string LoadProblem(const Snapshot& s) {
         RT_LOGF(RT_TAG_RUNTIME, "[savestate] fiber %p resumed with no saved point (%zu fibers)\n", fiber, g_fibers.size());
         std::abort();
     }
+#if defined(__ANDROID__)
+    std::abort();  // NDK clang has no __builtin_longjmp on AArch64; save states are off there (Available() is false)
+#else
     __builtin_longjmp(slot.jmp, 1);
+#endif
 }
 
 } // namespace
@@ -216,7 +220,11 @@ std::string LoadProblem(const Snapshot& s) {
 int Slot() { return g_slot; }
 void SetSlot(int slot) { g_slot = std::clamp(slot, 0, kSlots - 1); }
 bool Exists(int slot) { return slot >= 0 && slot < kSlots && g_states[slot].valid; }
+#if defined(__ANDROID__)
+bool Available() { return false; }  // no __builtin_setjmp/longjmp on AArch64 in NDK clang
+#else
 bool Available() { return !DetClock::Enabled(); }
+#endif
 void RequestSave() { if (Available()) g_request = 1; }
 void RequestLoad() { if (Available()) g_request = 2; }
 
@@ -248,6 +256,11 @@ void MarkStackTop(void* top) { g_fibers[HostContext::Current()].top = static_cas
 }
 
 [[gnu::noinline]] void SwitchFiber(void* target) {
+#if defined(__ANDROID__)
+    // Android: plain fiber switch, no resume point (save states are unavailable on this target).
+    HostContext::Switch(target);
+    return;
+#else
     void** jmp = g_fibers[HostContext::Current()].jmp;
     if (__builtin_setjmp(jmp) == 0) {
 #if defined(__x86_64__) && defined(_WIN32)
@@ -258,6 +271,7 @@ void MarkStackTop(void* top) { g_fibers[HostContext::Current()].top = static_cas
 #endif
         SwitchBelow(target);
     }
+#endif
 }
 
 void FrameBoundary() {

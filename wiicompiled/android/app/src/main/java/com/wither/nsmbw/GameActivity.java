@@ -90,8 +90,9 @@ public final class GameActivity extends SDLActivity
         touch = new TouchControlsView(this);
         touch.setListener(this);
         applyControlSettings();
-        addContentView(touch, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Brawl: no on-screen Wii Remote. Gamepads are GameCube controllers on this port and the virtual remote is off
+        // (VirtualRemote::Present), so the overlay's buttons did nothing and only covered the screen. The view still
+        // exists (menu mode, release) but is never attached.
         motion = new MotionInput(this, this);
     }
 
@@ -135,9 +136,40 @@ public final class GameActivity extends SDLActivity
         if (nativeReady) nativeTap(x, y);
     }
 
+    // Dual-screen focus (AYN Thor): a touch on the other screen moves input focus there while this activity stays
+    // resumed, and the controller's buttons then go to whatever runs on that screen (Cocoon's menu on Start). When
+    // this activity loses top-resumed state but is still resumed, it takes the focus back after a moment.
+    private boolean resumed;
+    private final android.os.Handler focusHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable reclaimFocus = () -> {
+        if (!resumed || isFinishing()) return;
+        // Re-launching this (singleTask) activity on its own display makes that display the focused one again;
+        // moveTaskToFront alone leaves focus where it is when the task is already on top of its display.
+        try {
+            final android.content.Intent again = new android.content.Intent(this, GameActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            final android.app.ActivityOptions options = android.app.ActivityOptions.makeBasic();
+            if (getDisplay() != null) options.setLaunchDisplayId(getDisplay().getDisplayId());
+            startActivity(again, options.toBundle());
+            Log.i(TAG, "took the controller focus back from the other screen");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot take the focus back", e);
+        }
+    };
+
+    @Override
+    public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
+        super.onTopResumedActivityChanged(isTopResumedActivity);
+        Log.i(TAG, "top resumed: " + isTopResumedActivity);
+        focusHandler.removeCallbacks(reclaimFocus);
+        if (!isTopResumedActivity) focusHandler.postDelayed(reclaimFocus, 300);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         menuPoll.removeCallbacks(pollMenu);
         menuPoll.post(pollMenu);
         hideSystemBars();
@@ -148,6 +180,8 @@ public final class GameActivity extends SDLActivity
 
     @Override
     protected void onPause() {
+        resumed = false;
+        focusHandler.removeCallbacks(reclaimFocus);
         menuPoll.removeCallbacks(pollMenu);
         if (motion != null) motion.stop();
         if (touch != null) touch.release();
@@ -291,7 +325,7 @@ public final class GameActivity extends SDLActivity
         if (inSession) items.add("Leave LAN Game");
         items.add("Quit Game");
         new AlertDialog.Builder(this)
-                .setTitle("New Super Mario Bros. Wii")
+                .setTitle("Super Smash Bros. Brawl")
                 .setItems(items.toArray(new String[0]), (dialog, which) -> {
                     final String item = items.get(which);
                     if (item.equals("Start Menu")) openStartMenu(inSession);

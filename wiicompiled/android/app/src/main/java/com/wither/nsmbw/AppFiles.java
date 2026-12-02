@@ -77,12 +77,12 @@ final class AppFiles {
     static String headerProblem(byte[] header) {
         final String id = new String(header, 0, 6, StandardCharsets.US_ASCII);
         final int revision = header[7] & 0xFF;
-        if (!id.equals("SMNE01")) {
-            return "That is " + id.trim() + ", not New Super Mario Bros. Wii for the USA (SMNE01). "
+        if (!id.equals("RSBE01")) {
+            return "That is " + id.trim() + ", not Super Smash Bros. Brawl for the USA (RSBE01). "
                     + "This port runs only the USA disc, revision 1.";
         }
         if (revision != 1) {
-            return "That is New Super Mario Bros. Wii revision " + revision + ". This port runs only "
+            return "That is Super Smash Bros. Brawl revision " + revision + ". This port runs only "
                     + "revision 1 (Dolphin shows it under Properties > Info).";
         }
         return null;
