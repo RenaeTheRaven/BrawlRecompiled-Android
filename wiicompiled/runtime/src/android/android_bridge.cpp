@@ -138,24 +138,37 @@ JNIEXPORT jboolean JNICALL Java_com_wither_nsmbw_GameActivity_nativeTapScreen(JN
     return NetplayUi::TapScreenUp() ? JNI_TRUE : JNI_FALSE;
 }
 
-// GameActivity.nativeMatchHud: the fighters of the match running now, for the bottom-screen companion.
+// GameActivity.nativeMatchHud: the match running now, for the bottom-screen companion.
 // Brawl (RSBE01 rev 1, modules at their fixed build_modules.py addresses), read straight from guest RAM:
 //   g_ftManager 0x80B87C28 -> +0x154 ftEntryManager* -> +0 ftEntry[] (0x244 bytes each), +4 entry count
 //   ftEntry: +0x04 entryId (-1 when free), +0x0A active instance, +0x28 ftOwner*, +0x30 {ftKind, Fighter*}[4], +0x58 playerNo
 //   ftOwner: +0 ftOwnerData*; data +0x24 damage % (float; checked against the in-game HUD), +0x34 stocks (getStockCount; -1 in timed matches)
-// Returns 5 ints per fighter {playerNo, ftKind, stocks, damage x10, entry index}, or an empty array when no match runs.
+//   g_GameGlobal 0x805A00E0 -> +8 gmGlobalModeMelee: +0x20 time limit in frames (0 = none),
+//     +0x98 gmPlayerInitData[4] (0x5C each): +1 state (0 human, 1 CPU, 3 off)
+//   rule operator (stOperatorRuleMelee) pointer 0x80B8A768: +0xE0 frames left, +0xE4 frames elapsed (found by diffing RAM
+//   against the on-screen clock)
+// Returns {frames left (-1 = no limit), frames elapsed, time limit} then 6 ints per fighter
+// {playerNo, ftKind, stocks, damage x10, entry index, 1 if CPU}; an empty array when no match runs.
 // Read from the UI thread while the game runs: a racy but read-only snapshot, every pointer checked first.
 namespace {
 bool GuestPtr(uint32_t p) {
     return (p >= 0x80000000u && p < 0x81800000u) || (p >= 0x90000000u && p < 0x94000000u);
 }
 bool Rd(uint32_t addr, uint32_t& v) { return GuestPtr(addr) && Memory::TryRead32(addr, v); }
+uint8_t Rd8(uint32_t addr) {
+    uint32_t w = 0;
+    if (!Rd(addr & ~3u, w)) return 0xFF;
+    return static_cast<uint8_t>(w >> (8 * (3 - (addr & 3))));  // guest words are big-endian
+}
 } // namespace
 
 JNIEXPORT jintArray JNICALL Java_com_wither_nsmbw_GameActivity_nativeMatchHud(JNIEnv* env, jclass)
 {
-    int32_t out[8 * 5];
+    constexpr int kHead = 3, kRow = 6;
+    int32_t out[kHead + 8 * kRow];
     int n = 0;
+    uint32_t gg = 0, modeMelee = 0;
+    const bool haveMode = Rd(0x805A00E0u, gg) && Rd(gg + 8, modeMelee) && GuestPtr(modeMelee);
     uint32_t mgr = 0, em = 0, entries = 0, count = 0;
     const bool okMgr = Rd(0x80B87C28u, mgr);
     if (okMgr && GuestPtr(mgr)) { Rd(mgr + 0x154, em); }
@@ -175,17 +188,28 @@ JNIEXPORT jintArray JNICALL Java_com_wither_nsmbw_GameActivity_nativeMatchHud(JN
             std::memcpy(&damage, &dmgBits, sizeof damage);
             if (static_cast<int32_t>(stocks) < 0 || stocks > 99) stocks = 0;  // timed matches keep no stock count
             if (kind > 0x40 || playerNo > 7 || !(damage >= 0.0f && damage <= 999.9f)) continue;
-            int32_t* row = out + n * 5;
+            int32_t* row = out + kHead + n * kRow;
             row[0] = static_cast<int32_t>(playerNo);
             row[1] = static_cast<int32_t>(kind);
             row[2] = static_cast<int32_t>(stocks);
             row[3] = static_cast<int32_t>(damage * 10.0f + 0.5f);
             row[4] = static_cast<int32_t>(i);
+            row[5] = haveMode && playerNo < 4 && Rd8(modeMelee + 0x98 + playerNo * 0x5C + 1) == 1 ? 1 : 0;
             ++n;
         }
     }
-    jintArray result = env->NewIntArray(n * 5);
-    if (n > 0) env->SetIntArrayRegion(result, 0, n * 5, out);
+    if (n == 0) return env->NewIntArray(0);
+    // The clock: frames left against the rule's time limit; no limit (most stock matches) counts up instead.
+    uint32_t limit = 0, op = 0, left = 0, elapsed = 0;
+    if (haveMode) Rd(modeMelee + 0x20, limit);
+    const bool haveClock = Rd(0x80B8A768u, op) && GuestPtr(op) && Rd(op + 0xE0, left) && Rd(op + 0xE4, elapsed);
+    if (static_cast<int32_t>(limit) < 0 || limit > 100u * 60 * 60) limit = 0;
+    out[0] = haveClock && limit > 0 && left <= limit ? static_cast<int32_t>(left) : -1;
+    out[1] = haveClock && elapsed < 100u * 60 * 60 ? static_cast<int32_t>(elapsed) : -1;
+    out[2] = static_cast<int32_t>(limit);
+    const int len = kHead + n * kRow;
+    jintArray result = env->NewIntArray(len);
+    env->SetIntArrayRegion(result, 0, len, out);
     return result;
 }
 

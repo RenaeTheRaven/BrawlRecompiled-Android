@@ -35,7 +35,10 @@ final class CompanionPresentation extends Presentation {
         setContentView(view);
     }
 
-    /** From GameActivity's poll: {playerNo, ftKind, stocks, damage x10, entry} per fighter, or empty. */
+    /**
+     * From GameActivity's poll: {frames left (-1 = no limit), frames elapsed, time limit} then
+     * {playerNo, ftKind, stocks, damage x10, entry, isCpu} per fighter; empty when no match runs.
+     */
     void update(int[] hud) {
         view.setHud(hud);
     }
@@ -49,6 +52,7 @@ final class CompanionPresentation extends Presentation {
         private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
 
+        private static final int HEAD = 3, ROW = 6;
         private int[] hud = new int[0];
         private boolean controlsTab;
         private int fighterIndex = 0;       // into BrawlData.FIGHTERS, for the Moves tab
@@ -69,12 +73,13 @@ final class CompanionPresentation extends Presentation {
 
         void setHud(int[] next) {
             if (next == null) next = new int[0];
-            final boolean inMatch = next.length >= 5;
+            final boolean inMatch = next.length >= HEAD + ROW;
             // A new match: show the first human-port fighter's moves, unless a fighter was picked by hand.
             if (inMatch && !wasInMatch && !pickedByHand) {
                 int best = -1, bestPort = 99;
-                for (int i = 0; i + 4 < next.length; i += 5) {
-                    if (next[i] < bestPort) { bestPort = next[i]; best = next[i + 1]; }
+                for (int i = HEAD; i + ROW <= next.length; i += ROW) {
+                    final int rank = next[i] + (next[i + 5] != 0 ? 10 : 0);  // humans before CPUs
+                    if (rank < bestPort) { bestPort = rank; best = next[i + 1]; }
                 }
                 final int idx = BrawlData.indexOfKind(best);
                 if (idx >= 0) fighterIndex = idx;
@@ -110,7 +115,7 @@ final class CompanionPresentation extends Presentation {
 
         private void drawHud(Canvas c, float l, float t, float r, float b) {
             cardCount = 0;
-            final int n = hud.length / 5;
+            final int n = hud.length >= HEAD ? (hud.length - HEAD) / ROW : 0;
             if (n == 0) {
                 rect.set(l, t, r, b);
                 fill.setColor(PANEL);
@@ -124,11 +129,34 @@ final class CompanionPresentation extends Presentation {
                 c.drawText("Damage and stocks appear here during a fight", (l + r) / 2, (t + b) / 2 + (b - t) * 0.17f, text);
                 return;
             }
+            // Match clock above the cards: time left like the game's (m:ss.cc), or time played when there is no limit
+            final int left = hud[0], elapsed = hud[1];
+            if (left >= 0 || elapsed >= 0) {
+                final boolean countdown = left >= 0;
+                final int frames = countdown ? left : elapsed;
+                final int cs = frames * 100 / 60;
+                final String clock = String.format(java.util.Locale.US, "%d:%02d.%02d", cs / 6000, (cs / 100) % 60, cs % 100);
+                final float clockH = (b - t) * 0.2f;
+                text.setTextAlign(Paint.Align.CENTER);
+                text.setColor(countdown && frames < 10 * 60 ? 0xFFFF4A3A : Color.WHITE);
+                text.setTextSize(clockH * 0.78f);
+                c.drawText(clock, (l + r) / 2, t + clockH * 0.75f, text);
+                if (!countdown) {  // no time limit: say it is time played, not time left
+                    final float x = (l + r) / 2 + text.measureText(clock) / 2 + clockH * 0.15f;
+                    text.setColor(MUTED);
+                    text.setTextSize(clockH * 0.32f);
+                    text.setTextAlign(Paint.Align.LEFT);
+                    c.drawText("played", x, t + clockH * 0.72f, text);
+                }
+                t += clockH + (b - t) * 0.03f;
+            }
             final int shown = Math.min(n, 4);
             final float gap = (r - l) * 0.02f;
             final float cw = ((r - l) - gap * (shown - 1)) / shown;
             for (int i = 0; i < shown; i++) {
-                final int port = hud[i * 5], kind = hud[i * 5 + 1], stocks = hud[i * 5 + 2], dmg10 = hud[i * 5 + 3];
+                final int o = HEAD + i * ROW;
+                final int port = hud[o], kind = hud[o + 1], stocks = hud[o + 2], dmg10 = hud[o + 3];
+                final boolean cpu = hud[o + 5] != 0;
                 final float cl = l + i * (cw + gap);
                 rect.set(cl, t, cl + cw, b);
                 cardRects[i].set(rect);
@@ -136,7 +164,7 @@ final class CompanionPresentation extends Presentation {
                 cardCount++;
                 fill.setColor(CARD);
                 c.drawRoundRect(rect, 24, 24, fill);
-                final int portColor = PORT_COLORS[port & 7];
+                final int portColor = cpu ? 0xFF8A90A0 : PORT_COLORS[port & 7];
                 // Port stripe
                 fill.setColor(portColor);
                 rect.set(cl, t, cl + cw, t + (b - t) * 0.06f);
@@ -148,7 +176,7 @@ final class CompanionPresentation extends Presentation {
                 text.setTextAlign(Paint.Align.CENTER);
                 text.setColor(portColor);
                 text.setTextSize((b - t) * 0.11f);
-                c.drawText("P" + (port + 1), cx, t + (b - t) * 0.21f, text);
+                c.drawText(cpu ? "CPU" : "P" + (port + 1), cx, t + (b - t) * 0.21f, text);
                 text.setColor(Color.WHITE);
                 fitText(BrawlData.nameOf(kind), cw * 0.9f, (b - t) * 0.09f);
                 c.drawText(BrawlData.nameOf(kind), cx, t + (b - t) * 0.33f, text);
