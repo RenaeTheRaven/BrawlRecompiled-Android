@@ -6,6 +6,7 @@
 #include "runtime_config.h"
 #include "settings_overlay.h"
 #include "virtual_remote.h"
+#include "memory.h"
 
 #include "netplay/net_socket.h"
 #include "netplay_session.h"
@@ -17,6 +18,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <thread>
 
@@ -134,6 +136,57 @@ JNIEXPORT jfloatArray JNICALL Java_com_wither_nsmbw_GameActivity_nativeTakeSetti
 JNIEXPORT jboolean JNICALL Java_com_wither_nsmbw_GameActivity_nativeTapScreen(JNIEnv*, jclass)
 {
     return NetplayUi::TapScreenUp() ? JNI_TRUE : JNI_FALSE;
+}
+
+// GameActivity.nativeMatchHud: the fighters of the match running now, for the bottom-screen companion.
+// Brawl (RSBE01 rev 1, modules at their fixed build_modules.py addresses), read straight from guest RAM:
+//   g_ftManager 0x80B87C28 -> +0x154 ftEntryManager* -> +0 ftEntry[] (0x244 bytes each), +4 entry count
+//   ftEntry: +0x04 entryId (-1 when free), +0x0A active instance, +0x28 ftOwner*, +0x30 {ftKind, Fighter*}[4], +0x58 playerNo
+//   ftOwner: +0 ftOwnerData*; data +0x24 damage % (float; checked against the in-game HUD), +0x34 stocks (getStockCount; -1 in timed matches)
+// Returns 5 ints per fighter {playerNo, ftKind, stocks, damage x10, entry index}, or an empty array when no match runs.
+// Read from the UI thread while the game runs: a racy but read-only snapshot, every pointer checked first.
+namespace {
+bool GuestPtr(uint32_t p) {
+    return (p >= 0x80000000u && p < 0x81800000u) || (p >= 0x90000000u && p < 0x94000000u);
+}
+bool Rd(uint32_t addr, uint32_t& v) { return GuestPtr(addr) && Memory::TryRead32(addr, v); }
+} // namespace
+
+JNIEXPORT jintArray JNICALL Java_com_wither_nsmbw_GameActivity_nativeMatchHud(JNIEnv* env, jclass)
+{
+    int32_t out[8 * 5];
+    int n = 0;
+    uint32_t mgr = 0, em = 0, entries = 0, count = 0;
+    const bool okMgr = Rd(0x80B87C28u, mgr);
+    if (okMgr && GuestPtr(mgr)) { Rd(mgr + 0x154, em); }
+    if (GuestPtr(em)) { Rd(em, entries); Rd(em + 4, count); }
+    if (GuestPtr(mgr) && GuestPtr(em) && GuestPtr(entries) && count > 0 && count <= 16) {
+        for (uint32_t i = 0; i < count && n < 8; ++i) {
+            const uint32_t e = entries + i * 0x244;
+            uint32_t entryId = 0, word8 = 0, owner = 0, data = 0, playerNo = 0, stocks = 0, dmgBits = 0, kind = 0;
+            if (!Rd(e + 4, entryId) || static_cast<int32_t>(entryId) < 0) continue;
+            const bool okOwner = Rd(e + 8, word8) && Rd(e + 0x28, owner) && GuestPtr(owner) && Rd(owner, data) && GuestPtr(data);
+            if (!okOwner) continue;
+            int active = static_cast<int8_t>((word8 >> 8) & 0xFF);  // byte +0x0A (big-endian word at +8)
+            if (active < 0 || active > 3) active = 0;
+            if (!Rd(e + 0x30 + active * 8, kind) || !Rd(e + 0x58, playerNo) || !Rd(data + 0x34, stocks) ||
+                !Rd(data + 0x24, dmgBits)) continue;
+            float damage;
+            std::memcpy(&damage, &dmgBits, sizeof damage);
+            if (static_cast<int32_t>(stocks) < 0 || stocks > 99) stocks = 0;  // timed matches keep no stock count
+            if (kind > 0x40 || playerNo > 7 || !(damage >= 0.0f && damage <= 999.9f)) continue;
+            int32_t* row = out + n * 5;
+            row[0] = static_cast<int32_t>(playerNo);
+            row[1] = static_cast<int32_t>(kind);
+            row[2] = static_cast<int32_t>(stocks);
+            row[3] = static_cast<int32_t>(damage * 10.0f + 0.5f);
+            row[4] = static_cast<int32_t>(i);
+            ++n;
+        }
+    }
+    jintArray result = env->NewIntArray(n * 5);
+    if (n > 0) env->SetIntArrayRegion(result, 0, n * 5, out);
+    return result;
 }
 
 } // extern "C"

@@ -28,6 +28,7 @@ public final class GameActivity extends SDLActivity
 
     /** Player 1's on-screen remote and motion (runtime/src/android/android_bridge.cpp). */
     static native void nativeSetTouchState(int buttons, boolean shake, float tilt);
+    static native int[] nativeMatchHud();
 
     /** The Display menu: aspect, render scale (480 lines per 1x), FPS counter (DisplaySettings). */
     static native void nativeApplyDisplaySettings(int aspect, float renderScale, boolean showFps);
@@ -121,6 +122,15 @@ public final class GameActivity extends SDLActivity
                     if (changed.length > 4) settings.setFrameGraph(changed[4] > 0.5f);
                 }
             }
+            if (nativeReady && companion != null) {
+                try {
+                    companion.update(nativeMatchHud());
+                } catch (UnsatisfiedLinkError e) {
+                    Log.e(TAG, "match HUD bridge missing from libmain.so", e);
+                    companion.dismiss();
+                    companion = null;
+                }
+            }
             if (nativeReady && nativeTapScreen()) {
                 lastTapScreen = now;
                 touch.setMenuMode(true);
@@ -158,6 +168,28 @@ public final class GameActivity extends SDLActivity
         }
     };
 
+    // Bottom-screen companion (match HUD, moves, controls) on the device's other screen, if it has one.
+    private CompanionPresentation companion;
+
+    private void showCompanion() {
+        if (companion != null || getDisplay() == null) return;
+        final android.hardware.display.DisplayManager dm = getSystemService(android.hardware.display.DisplayManager.class);
+        if (dm == null) return;
+        final int own = getDisplay().getDisplayId();
+        for (android.view.Display d : dm.getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
+            if (d.getDisplayId() == own) continue;
+            try {
+                companion = new CompanionPresentation(this, d);
+                companion.show();
+                Log.i(TAG, "companion on display " + d.getDisplayId());
+            } catch (RuntimeException e) {  // WindowManager.InvalidDisplayException and friends
+                Log.w(TAG, "cannot show the companion on display " + d.getDisplayId(), e);
+                companion = null;
+            }
+            return;
+        }
+    }
+
     @Override
     public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
         super.onTopResumedActivityChanged(isTopResumedActivity);
@@ -173,6 +205,7 @@ public final class GameActivity extends SDLActivity
         menuPoll.removeCallbacks(pollMenu);
         menuPoll.post(pollMenu);
         hideSystemBars();
+        showCompanion();
         if (motion != null) {
             motion.start(settings.motionTilt(), settings.motionShake());
         }
@@ -182,6 +215,10 @@ public final class GameActivity extends SDLActivity
     protected void onPause() {
         resumed = false;
         focusHandler.removeCallbacks(reclaimFocus);
+        if (companion != null) {
+            companion.dismiss();
+            companion = null;
+        }
         menuPoll.removeCallbacks(pollMenu);
         if (motion != null) motion.stop();
         if (touch != null) touch.release();
