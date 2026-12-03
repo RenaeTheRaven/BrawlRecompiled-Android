@@ -41,8 +41,9 @@ import java.util.zip.ZipInputStream;
  *   compile     clang, several at once
  *   link        lld, with the prebuilt runtime
  *
- * A build that stops (the phone restarts, the app is closed) resumes where it was: compiled objects are kept until
- * the library is done. Everything made from the game stays in the app's private storage.
+ * A build that stops (the phone restarts, the app is closed) resumes where it was: compiled objects are kept, and
+ * stay after the build, so an app update that changes only the prebuilt runtime just links again (compile.stamp
+ * says what the objects depend on). Everything made from the game stays in the app's private storage.
  */
 public final class DeviceBuilder {
     public interface Listener {
@@ -98,8 +99,29 @@ public final class DeviceBuilder {
         return null;
     }
 
+    /** True when the app was updated and the game's compiled code still fits: the build is only a link, seconds. */
+    public static boolean linkOnly(Context context) {
+        final File base = new File(context.getFilesDir(), "builder");
+        try {
+            final File work = new File(base, "work.stamp");
+            return library(context).isFile() && new File(base, "obj/units.txt").isFile() && work.isFile()
+                    && read(work).startsWith(compileStamp(context) + "|");
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     public static File logFile(Context context) {
         return new File(new File(context.getFilesDir(), "builder"), "build.log");
+    }
+
+    /** What the game's objects are compiled with (headers, flags): the kit stamp when the APK has no compile stamp. */
+    static String compileStamp(Context context) throws IOException {
+        try (InputStream in = context.getAssets().open("builder/compile.stamp")) {
+            return new String(readAll(in), StandardCharsets.UTF_8).trim();
+        } catch (java.io.FileNotFoundException e) {
+            return kitStamp(context);
+        }
     }
 
     /** The kit's identity: a new app version with a different runtime needs a new build. */
@@ -150,18 +172,70 @@ public final class DeviceBuilder {
         } catch (JSONException e) {
             throw new IOException("the kit's recipe.json is broken: " + e.getMessage(), e);
         }
-        // A build of a different kit (an app update) or game starts over.
+        // The game's objects depend on the translator's output, the kit's headers and flags, and the game: when one of those
+        // changes (an app update that changes them, another game) the build starts over. An update that changes only
+        // the prebuilt runtime keeps them, and the build is just the link.
         final File workStamp = new File(base, "work.stamp");
-        final String workKey = stamp + "|" + new File(gameRoot, "sys/main.dol").length();
+        final String workKey = compileStamp(context) + "|" + new File(gameRoot, "sys/main.dol").length();
         final File generated = new File(kit, "wc/generated");
+        final File game = new File(kit, "game");
         if (!workStamp.isFile() || !read(workStamp).equals(workKey)) {
             deleteRecursively(generated);
             deleteRecursively(objects);
             write(workStamp, workKey);
         }
+        final File manifest = new File(objects, "units.txt");
+        List<String[]> units = keptUnits(manifest);
+        if (units != null) {
+            logLine("the game's compiled code is kept from the last build: linking only");
+        } else {
+            units = compileGame(gameRoot, recipe, generated, game, jobs);
+            final StringBuilder m = new StringBuilder();
+            for (String[] u : units) m.append(u[0]).append('\t').append(new File(u[2]).getName()).append('\n');
+            write(manifest, m.toString());
+        }
 
+        step(4);
+        final File out = new File(base, "libmain.so.tmp");
+        out.delete();
+        // --strip-all: the symbol table only (the PC build strips it the same way, with llvm-strip).
+        final List<String> args = new ArrayList<>(Arrays.asList(tool("liblld.so"), "-flavor", "gnu",
+                "--threads=" + jobs, "--strip-all"));
+        final List<String> template = strings(recipe, "link");
+        for (String a : template) {
+            switch (a) {
+                case "@OUT@": args.add(out.getPath()); break;
+                case "@GAME_OBJECTS@":
+                    for (String[] u : units) if (!u[0].equals("shard")) args.add(u[2]);
+                    break;
+                case "@SHARDS@":
+                    args.add("--start-lib");  // the shards as archive members, like libmkw_base_shared.a
+                    for (String[] u : units) if (u[0].equals("shard")) args.add(u[2]);
+                    args.add("--end-lib");
+                    break;
+                default: args.add(kitPaths(a));
+            }
+        }
+        run(args, base, null, "lld");
+
+        step(5);
+        final File lib = library(context);
+        mkdirs(lib.getParentFile());
+        lib.delete();
+        if (!out.renameTo(lib)) throw new IOException("cannot move the library into place");
+        write(new File(lib.getParentFile(), "stamp"), stamp);
+        // The translated sources (about 1.5 GB) go; the objects (about 500 MB) stay, so that an app update with a new
+        // runtime only has to link again.
+        deleteRecursively(generated);
+        deleteRecursively(game);
+        logLine("done: " + lib + " (" + (lib.length() >> 20) + " MB)");
+        return lib;
+    }
+
+    /** Steps 2 to 4: the game's modules, its translation and its compilation. Returns the units, in link order. */
+    private List<String[]> compileGame(File gameRoot, JSONObject recipe, File generated, File game, int jobs)
+            throws IOException, InterruptedException {
         step(1);
-        final File game = new File(kit, "game");
         BrawlModules.build(new File(gameRoot, "files/module"), new File(gameRoot, "sys/main.dol"),
                 new File(kit, "wc/projects/brawl/gecko/codehandler.bin"), game);
         logLine("modules linked");
@@ -193,42 +267,23 @@ public final class DeviceBuilder {
         for (String name : strings(recipe, "runtime_sources")) units.add(unit("runtime", new File(generated, name)));
         for (String name : strings(recipe, "asm_sources")) units.add(unit("asm", new File(generated, name)));
         compile(recipe, units, jobs);
+        return units;
 
-        step(4);
-        final File out = new File(base, "libmain.so.tmp");
-        out.delete();
-        // --strip-all: the symbol table only (the PC build strips it the same way, with llvm-strip).
-        final List<String> args = new ArrayList<>(Arrays.asList(tool("liblld.so"), "-flavor", "gnu",
-                "--threads=" + jobs, "--strip-all"));
-        final List<String> template = strings(recipe, "link");
-        for (String a : template) {
-            switch (a) {
-                case "@OUT@": args.add(out.getPath()); break;
-                case "@GAME_OBJECTS@":
-                    for (String[] u : units) if (!u[0].equals("shard")) args.add(u[2]);
-                    break;
-                case "@SHARDS@":
-                    args.add("--start-lib");  // the shards as archive members, like libmkw_base_shared.a
-                    for (String[] u : units) if (u[0].equals("shard")) args.add(u[2]);
-                    args.add("--end-lib");
-                    break;
-                default: args.add(kitPaths(a));
-            }
+    }
+
+    /** The units a finished build kept (units.txt beside the objects), or null when they are not all there. */
+    private List<String[]> keptUnits(File manifest) throws IOException {
+        if (!manifest.isFile()) return null;
+        final List<String[]> units = new ArrayList<>();
+        for (String line : read(manifest).split("\n")) {
+            if (line.isEmpty()) continue;
+            final int tab = line.indexOf('\t');
+            if (tab <= 0) return null;
+            final File obj = new File(new File(objects, line.substring(0, tab)), line.substring(tab + 1));
+            if (!obj.isFile()) return null;
+            units.add(new String[] {line.substring(0, tab), "", obj.getPath()});
         }
-        run(args, base, null, "lld");
-
-        step(5);
-        final File lib = library(context);
-        mkdirs(lib.getParentFile());
-        lib.delete();
-        if (!out.renameTo(lib)) throw new IOException("cannot move the library into place");
-        write(new File(lib.getParentFile(), "stamp"), stamp);
-        // The game's translated sources and objects (about 2 GB): the library is all that is needed now.
-        deleteRecursively(generated);
-        deleteRecursively(objects);
-        deleteRecursively(game);
-        logLine("done: " + lib + " (" + (lib.length() >> 20) + " MB)");
-        return lib;
+        return units.isEmpty() ? null : units;
     }
 
     private void translate(File wc, String... args) throws IOException, InterruptedException {

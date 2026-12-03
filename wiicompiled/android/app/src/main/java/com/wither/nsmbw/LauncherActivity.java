@@ -296,6 +296,8 @@ public final class LauncherActivity extends Activity {
         buildBox.setVisibility(running ? View.VISIBLE : View.GONE);
         final boolean ready = AppFiles.gameReady(this);
         build.setVisibility(builderEdition() && ready && !running && !gameBuilt() ? View.VISIBLE : View.GONE);
+        build.setText(builderEdition() && com.wither.nsmbw.build.DeviceBuilder.linkOnly(this)
+                ? "Update the Game" : "Build the Game");
         play.setEnabled(ready && gameBuilt() && !running);
     }
 
@@ -324,6 +326,9 @@ public final class LauncherActivity extends Activity {
                     : "No game data yet. Import the folder Dolphin made, or a zip of it.");
         } else if (problem != null) {
             status.setText("The imported game can't be played. " + problem);
+        } else if (!gameBuilt() && com.wither.nsmbw.build.DeviceBuilder.linkOnly(this)) {
+            status.setText("The app was updated: tap Update the Game to link the game again with it. "
+                    + "Its compiled code is kept, so this takes seconds.");
         } else if (!gameBuilt()) {
             status.setText("Game data is installed and checked. Build the game once to play: this phone "
                     + "translates and compiles it, which takes a while (keep it charging). You can leave the app "

@@ -14,7 +14,7 @@ Inputs, all made by the scripts beside this one:
 Output (none of it made from the game; make_kit.py refuses anything that is):
   jniLibs/arm64-v8a/  libclang.so, liblld.so (programs, named lib*.so so Android installs them where they may run),
                       libdotnethost.so, libpng16.so
-  assets/builder/     kit.zip + kit.stamp, translator.zip + translator.stamp
+  assets/builder/     kit.zip + kit.stamp (+ compile.stamp), translator.zip + translator.stamp
   assets/runtime/     the runtime's data files (as the PC build stages them)
 """
 import argparse
@@ -68,6 +68,8 @@ def main():
     subprocess.run([sys.executable, str(HERE / "make_kit.py"), str(a.build), str(a.ndk), str(kit)], check=True, env=env)
     stamp = zip_dir(kit, builder / "kit.zip")
     (builder / "kit.stamp").write_text(stamp + "\n")
+    stamp_file = kit.parent / (kit.name + ".compile-stamp")  # written by make_kit.py
+    shutil.move(stamp_file, builder / "compile.stamp")
     shutil.rmtree(kit)
 
     # The translator: the .NET app and runtime (Mono, linux-bionic-arm64), with OpenSSL for its hashing.

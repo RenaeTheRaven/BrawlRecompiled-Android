@@ -18,6 +18,7 @@ one). The kit is taken from that build's own graph, so it cannot describe a buil
 Paths in recipe.json are spelled with @KIT@ (the kit's folder on the phone) and @OUT@ / @GAME_OBJECTS@ / @SHARDS@
 placeholders. Game-derived files are refused: the script fails if anything under generated/ would be copied.
 """
+import hashlib
 import json
 import os
 import re
@@ -243,6 +244,24 @@ def main():
         "asm_sources": ["data_sections_init_blobs.S"],
     }
     (kit / "recipe.json").write_text(json.dumps(recipe, indent=1))
+
+    # What the game's objects depend on, as one hash beside the kit (stage_builder.py ships it as compile.stamp): the
+    # compile flags, the headers' contents, and the translator's output for this build (hashed only; it stays out of
+    # the kit). A phone keeps its objects across app updates with the same hash, and only links again.
+    key = hashlib.sha256(json.dumps(templates, sort_keys=True).encode())
+    for h in sorted(headers):
+        key.update(kit_path(h).encode() + b"\0" + hashlib.sha256(h.read_bytes()).digest())
+    gen = wc / "generated"
+    outputs = [gen / n for n in ("data_sections_init.cpp", "guest_symbol_table.cpp", "data_sections_init_blobs.S",
+                                 "RuntimeConfig.h")]
+    for d in ("build_shards", "data_sections_init_blobs"):
+        outputs += [f for f in (gen / d).rglob("*") if f.is_file()]
+    for f in sorted(outputs):
+        data = f.read_bytes()
+        for root, name in ((str(gen), "@GEN@"), (str(build), "@BUILD@"), (str(wc), "@WC@")):
+            data = data.replace(root.encode(), name.encode())  # paths differ between machines; the code doesn't
+        key.update(f.relative_to(gen).as_posix().encode() + b"\0" + hashlib.sha256(data).digest())
+    (kit.parent / (kit.name + ".compile-stamp")).write_text(key.hexdigest()[:16] + "\n")
 
     # Nothing made from the game: no file under generated/, no shard archive, no libmain.so.
     for f in kit.rglob("*"):

@@ -256,6 +256,7 @@ public final class GameActivity extends SDLActivity
         final android.view.Display d = Screens.builtInSecond(this, getDisplay().getDisplayId());
         if (d != null) {
             try {
+                BrawlData.loadMod(this);
                 companion = new CompanionPresentation(this, d);
                 companion.show();
                 Log.i(TAG, "companion on display " + d.getDisplayId());

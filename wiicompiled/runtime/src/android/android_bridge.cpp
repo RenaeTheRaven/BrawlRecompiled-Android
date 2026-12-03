@@ -142,6 +142,7 @@ JNIEXPORT jboolean JNICALL Java_com_wither_nsmbw_GameActivity_nativeTapScreen(JN
 // Brawl (RSBE01 rev 1, modules at their fixed build_modules.py addresses), read straight from guest RAM:
 //   g_ftManager 0x80B87C28 -> +0x154 ftEntryManager* -> +0 ftEntry[] (0x244 bytes each), +4 entry count
 //   ftEntry: +0x04 entryId (-1 when free), +0x0A active instance, +0x28 ftOwner*, +0x30 {ftKind, Fighter*}[4], +0x58 playerNo
+//   (ftKind: Brawl's run to 0x31; BrawlEx mods such as REX add fighters with ids up to 0xFF)
 //   ftOwner: +0 ftOwnerData*; data +0x24 damage % (float; checked against the in-game HUD), +0x34 stocks (getStockCount; -1 in timed matches)
 //   g_GameGlobal 0x805A00E0 -> +8 gmGlobalModeMelee: +0x20 time limit in frames (0 = none),
 //     +0x98 gmPlayerInitData[4] (0x5C each): +1 state (0 human, 1 CPU, 3 off)
@@ -187,7 +188,7 @@ JNIEXPORT jintArray JNICALL Java_com_wither_nsmbw_GameActivity_nativeMatchHud(JN
             float damage;
             std::memcpy(&damage, &dmgBits, sizeof damage);
             if (static_cast<int32_t>(stocks) < 0 || stocks > 99) stocks = 0;  // timed matches keep no stock count
-            if (kind > 0x40 || playerNo > 7 || !(damage >= 0.0f && damage <= 999.9f)) continue;
+            if (kind > 0xFF || playerNo > 7 || !(damage >= 0.0f && damage <= 999.9f)) continue;
             int32_t* row = out + kHead + n * kRow;
             row[0] = static_cast<int32_t>(playerNo);
             row[1] = static_cast<int32_t>(kind);

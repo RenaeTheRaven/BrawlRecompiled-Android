@@ -55,7 +55,7 @@ final class CompanionPresentation extends Presentation {
         private static final int HEAD = 3, ROW = 6;
         private int[] hud = new int[0];
         private boolean controlsTab;
-        private int fighterIndex = 0;       // into BrawlData.FIGHTERS, for the Moves tab
+        private int fighterIndex = 0;       // into BrawlData.roster(), for the Moves tab
         private boolean pickedByHand;       // a tap chose the fighter: a new match doesn't override it
         private boolean wasInMatch;
 
@@ -217,7 +217,9 @@ final class CompanionPresentation extends Presentation {
         }
 
         private void drawMoves(Canvas c, RectF area) {
-            final BrawlData.Fighter f = BrawlData.FIGHTERS[fighterIndex];
+            final BrawlData.Fighter[] all = BrawlData.roster();
+            if (fighterIndex >= all.length) fighterIndex = 0;
+            final BrawlData.Fighter f = all[fighterIndex];
             final float rowH = area.height() / 7f;
             // Header: ◀ name ▶
             final float hy = area.top + rowH * 0.5f;
@@ -232,6 +234,14 @@ final class CompanionPresentation extends Presentation {
             fitText(f.name, area.width() - rowH * 3.4f, rowH * 0.6f);
             c.drawText(f.name, area.centerX(), hy + rowH * 0.2f, text);
 
+            if (f.moves.length == 0) {  // a mod's fighter: the mod has its own moves, not listed here
+                text.setTextAlign(Paint.Align.CENTER);
+                text.setColor(MUTED);
+                final String note = "A fighter added by the mod: its moves aren't listed here";
+                fitText(note, area.width() * 0.9f, rowH * 0.42f);
+                c.drawText(note, area.centerX(), area.top + rowH * 2.5f, text);
+                return;
+            }
             for (int i = 0; i < f.moves.length; i++) {
                 final float y = area.top + rowH * (1.5f + i * 1.08f) + rowH * 0.18f;
                 text.setTextAlign(Paint.Align.LEFT);
@@ -288,7 +298,7 @@ final class CompanionPresentation extends Presentation {
                 }
             }
             if (!controlsTab) {
-                final int n = BrawlData.FIGHTERS.length;
+                final int n = BrawlData.roster().length;
                 if (prevArrow.contains(x, y)) { fighterIndex = (fighterIndex + n - 1) % n; pickedByHand = true; invalidate(); }
                 else if (nextArrow.contains(x, y)) { fighterIndex = (fighterIndex + 1) % n; pickedByHand = true; invalidate(); }
             }
