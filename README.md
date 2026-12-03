@@ -20,7 +20,8 @@ issue and it will be.
 - Runs natively on arm64 Android 11+ with Vulkan; any controller works as a GameCube controller
 - Dual-screen handhelds (AYN Thor): a companion on the bottom screen with a live match HUD (damage, stocks, the
   match clock, CPU labels) and every fighter's special moves and the controls; touching it never takes the
-  controller away from the game
+  controller away from the game. With a BrawlEx mod such as REX, the mod's added fighters show up by name in the
+  HUD and in the Moves list
 - External screens (USB-C, docks): the game starts on the external screen, with no companion; unplugged, it comes
   back to the device without restarting
 - Mods: Settings > Mods picks Auto, Vanilla Brawl or one SD card build (REX, Project+, Project+Ex, Brawl Minus,
@@ -50,18 +51,46 @@ On first start the app asks for the game's files: copy the extracted disc folder
 
 ### Building on the device
 
-Download **BrawlRecompiled-builder.apk** from [Releases](https://github.com/RenaeTheRaven/BrawlRecompiled-Android/releases) (or make it yourself: [tools/ondevice/README.md](tools/ondevice/README.md)), install it and open it:
+Download **BrawlRecompiled-builder.apk** from [Releases](https://github.com/RenaeTheRaven/BrawlRecompiled-Android/releases)
+(or make it yourself: [tools/ondevice/README.md](tools/ondevice/README.md)). It contains no game code or data, only
+the build tools, so it can be shared.
 
-1. Tap **Import Disc Image (.wbfs / .iso)…** and pick your disc (a split `.wbfs`: select the `.wbfs` and its
-   `.wbf1` together), or import the folder Dolphin extracted.
-2. The app extracts the game, then builds it: it links the game's modules, translates the code, compiles about 600
-   files and links the game. Leave it charging; you can use other apps meanwhile, and a stopped build carries on
-   where it stopped when you start it again.
-3. When it says the game is built, tap **Play**.
+**What you need**
 
-It needs arm64 Android 11+, about 12 GB free during the build (8 for the game files, 3 to 4 for the build, most of
-it freed at the end), and a device with plenty of RAM: the translator alone uses about 6 GB (tested on a 16 GB AYN
-Thor). An app update with a new runtime asks for one more build.
+- An arm64 device with Android 11+ and Vulkan, and plenty of RAM: the translator alone uses about 6 GB (tested on a
+  16 GB AYN Thor; 8 GB devices may not make it)
+- About 12 GB free during the build (8 for the game files, 3 to 4 for the build). About 0.5 GB of the build is kept
+  afterwards so that app updates take seconds (see below)
+- Your own **USA Super Smash Bros. Brawl (RSBE01)** as a `.wbfs` (split: the `.wbfs` and its `.wbf1`), a plain
+  `.iso`, or the folder Dolphin's *Extract Entire Disc* makes (or a zip of it). Convert `.rvz`/`.wia`/`.ciso` to
+  `.iso` in Dolphin first
+
+**Build and play**
+
+1. Install the APK and open it. If an APK from the PC builder is installed, uninstall it first (they are signed
+   with different keys); copy out `Android/data/local.brawlrecompiled` first to keep your saves.
+2. Tap **Import Disc Image (.wbfs / .iso)…** and pick your disc (for a split `.wbfs`, select both files), or
+   **Import from Extracted Game Data Folder…** / **Import Game Data Zip…** for a Dolphin extract. The app reads the
+   disc and checks the game.
+3. Tap **Build the Game**. The app links the game's modules, translates its code, compiles about 600 files and
+   links the game: about 40 to 50 minutes on the AYN Thor. Keep it charging. You can use other apps meanwhile, and
+   a build that gets stopped carries on where it left off.
+4. When it says the game is built, tap **Play**.
+
+**Mods (REX, Project+ and more)**
+
+Copy a build's Wii SD folder (for REX, `rex_`) into `Android/data/local.brawlrecompiled/files/SD`, then choose it
+in **Settings > Mods** (Auto picks the first build found). Mods need no rebuild. On a dual-screen device the
+companion reads the mod's BrawlEx fighter list, so REX's added fighters (Lyn, Sora, Elizabeth, Dragon King and the
+rest, about 110) appear by name on the HUD cards and in the Moves list. Their move lists aren't included; Brawl's
+own fighters keep theirs.
+
+**App updates**
+
+The device keeps the game's compiled code after a build. When an update only changes the app or its runtime, the
+launcher shows **Update the Game**, which links the game again in a few seconds. An update that changes how the game
+is translated or compiled asks for a full build again. (Coming from builder 0.5.3, which didn't keep the compiled
+code, the first update needs one full build.)
 
 ### Licenses
 
