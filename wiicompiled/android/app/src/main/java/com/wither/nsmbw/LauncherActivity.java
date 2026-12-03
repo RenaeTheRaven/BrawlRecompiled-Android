@@ -45,6 +45,7 @@ import java.util.zip.ZipInputStream;
 public final class LauncherActivity extends Activity {
     private static final int REQUEST_IMPORT = 1;
     private static final int REQUEST_ZIP = 2;
+    private static final int REQUEST_IMAGE = 3;
     /** Set by GameActivity.restartForSession: open the game again once its old process is gone. */
     static final String EXTRA_RESTART_GAME = "restartGame";
     /** Set by the game's "Start Menu": show this screen even with Skip Start Menu on. */
@@ -64,6 +65,12 @@ public final class LauncherActivity extends Activity {
     private TextView status;
     private Button play;
     private View steps;
+    // The on-device builder (an APK without the prebuilt game): build button and progress.
+    private Button build;
+    private LinearLayout buildBox;
+    private ProgressBar buildBar;
+    private TextView buildStep, buildDetail, buildLog;
+    private boolean buildWasRunning;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override
@@ -75,7 +82,8 @@ public final class LauncherActivity extends Activity {
         final Intent launch = getIntent();
         final boolean asked = launch != null && (launch.getBooleanExtra(EXTRA_SHOW_START_MENU, false)
                 || launch.getBooleanExtra(EXTRA_RESTART_GAME, false));
-        if (savedInstanceState == null && !asked && settings.skipStartMenu() && AppFiles.gameReady(this)) {
+        if (savedInstanceState == null && !asked && settings.skipStartMenu() && AppFiles.gameReady(this)
+                && gameBuilt() && !BuildService.status().running) {
             Screens.startGame(this);
             overridePendingTransition(0, 0);
             finish();
@@ -109,6 +117,37 @@ public final class LauncherActivity extends Activity {
         play = button("Play");
         play.setOnClickListener(v -> Screens.startGame(this));
         column.addView(play);
+
+        build = button("Build the Game");
+        build.setOnClickListener(v -> startBuild(new ArrayList<>()));
+        column.addView(build);
+        buildBox = new LinearLayout(this);
+        buildBox.setOrientation(LinearLayout.VERTICAL);
+        buildBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        buildBox.setPadding(0, dp(12), 0, 0);
+        buildStep = text("", 16);
+        buildStep.setGravity(Gravity.START);
+        buildBox.addView(buildStep);
+        buildBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        buildBox.addView(buildBar);
+        buildDetail = text("", 13);
+        buildDetail.setGravity(Gravity.START);
+        buildDetail.setTextColor(Color.rgb(170, 178, 186));
+        buildBox.addView(buildDetail);
+        buildLog = text("", 11);
+        buildLog.setGravity(Gravity.START);
+        buildLog.setTypeface(Typeface.MONOSPACE);
+        buildLog.setTextColor(Color.rgb(140, 148, 156));
+        buildLog.setMaxLines(6);
+        buildBox.addView(buildLog);
+        final Button stop = button("Stop the Build");
+        stop.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setMessage("Stop the build? Starting it again carries on where it stopped.")
+                .setPositiveButton("Stop", (d, w) -> BuildService.cancel())
+                .setNegativeButton("Keep Building", null).show());
+        buildBox.addView(stop);
+        column.addView(buildBox, new LinearLayout.LayoutParams(Math.min(dp(560),
+                getResources().getDisplayMetrics().widthPixels - 2 * pad), LinearLayout.LayoutParams.WRAP_CONTENT));
 
         skip = button("");
         skip.setOnClickListener(v -> {
@@ -160,6 +199,9 @@ public final class LauncherActivity extends Activity {
         importHelp.setPadding(0, dp(24), 0, 0);
         column.addView(importHelp);
 
+        final Button importImage = button("Import Disc Image (.wbfs / .iso)…");
+        importImage.setOnClickListener(v -> pickImage());
+        column.addView(importImage);
         final Button importFolder = button("Import from Extracted Game Data Folder…");
         importFolder.setOnClickListener(v -> startActivityForResult(
                 new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_IMPORT));
@@ -199,6 +241,73 @@ public final class LauncherActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
+        main.post(buildPoll);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        main.removeCallbacks(buildPoll);
+    }
+
+    /** Whether this APK builds the game on the phone, and whether that is done. */
+    private boolean builderEdition() { return com.wither.nsmbw.build.DeviceBuilder.available(this); }
+
+    private boolean gameBuilt() {
+        return !builderEdition() || com.wither.nsmbw.build.DeviceBuilder.builtLibrary(this) != null;
+    }
+
+    private final Runnable buildPoll = new Runnable() {
+        @Override
+        public void run() {
+            final BuildService.Status st = BuildService.status();
+            if (st.running) {
+                buildWasRunning = true;
+                buildStep.setText(st.steps > 0 ? "Step " + st.step + " of " + st.steps + ": " + st.title
+                        : st.title.isEmpty() ? "Starting…" : st.title);
+                buildBar.setIndeterminate(st.total <= 0);
+                if (st.total > 0) {
+                    buildBar.setMax(1000);
+                    buildBar.setProgress((int) (st.done * 1000 / st.total));
+                }
+                final long minutes = (android.os.SystemClock.elapsedRealtime() - st.startedAt) / 60000;
+                buildDetail.setText(st.detail + (st.detail.isEmpty() ? "" : " · ") + minutes + " min so far. "
+                        + "You can leave the app: the build carries on (keep the phone charging).");
+                synchronized (st.log) {
+                    final int from = Math.max(0, st.log.size() - 6);
+                    buildLog.setText(String.join("\n", st.log.subList(from, st.log.size())));
+                }
+            } else if (buildWasRunning) {
+                buildWasRunning = false;
+                refresh();
+                final String message = st.error != null ? "The build stopped: " + st.error : st.result;
+                if (message != null) {
+                    new AlertDialog.Builder(LauncherActivity.this).setMessage(message)
+                            .setPositiveButton("OK", null).show();
+                }
+            }
+            updateBuildViews();
+            main.postDelayed(this, 500);
+        }
+    };
+
+    private void updateBuildViews() {
+        final boolean running = BuildService.status().running;
+        buildBox.setVisibility(running ? View.VISIBLE : View.GONE);
+        final boolean ready = AppFiles.gameReady(this);
+        build.setVisibility(builderEdition() && ready && !running && !gameBuilt() ? View.VISIBLE : View.GONE);
+        play.setEnabled(ready && gameBuilt() && !running);
+    }
+
+    /** Imports the picked disc image (if any) and builds the game, in BuildService. */
+    private void startBuild(List<Uri> image) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, 0);
+        }
+        BuildService.start(this, image, builderEdition());
+        buildWasRunning = true;
+        updateBuildViews();
     }
 
     private void updateSkipButton() {
@@ -209,13 +318,20 @@ public final class LauncherActivity extends Activity {
         final boolean present = AppFiles.hasGameData(this);
         final String problem = present ? AppFiles.gameProblem(AppFiles.gameDir(this)) : null;
         if (!present) {
-            status.setText("No game data yet. Import the folder Dolphin made, or a zip of it.");
+            status.setText(builderEdition()
+                    ? "No game yet. Import your disc image (.wbfs or .iso), or the folder Dolphin extracted: "
+                      + "the app then builds the game from it, once."
+                    : "No game data yet. Import the folder Dolphin made, or a zip of it.");
         } else if (problem != null) {
             status.setText("The imported game can't be played. " + problem);
+        } else if (!gameBuilt()) {
+            status.setText("Game data is installed and checked. Build the game once to play: this phone "
+                    + "translates and compiles it, which takes a while (keep it charging). You can leave the app "
+                    + "while it builds.");
         } else {
             status.setText("Game data is installed and checked.");
         }
-        play.setEnabled(present && problem == null);
+        updateBuildViews();
         steps.setVisibility(present && problem == null ? View.GONE : View.VISIBLE);
     }
 
@@ -270,6 +386,15 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    /** A .wbfs (pick all its parts if it is split: .wbfs, .wbf1...) or an .iso. */
+    private void pickImage() {
+        final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(intent, REQUEST_IMAGE);
+    }
+
     private void pickZip() {
         final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -282,7 +407,20 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+        if (resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        if (requestCode == REQUEST_IMAGE) {
+            final List<Uri> parts = new ArrayList<>();
+            if (data.getClipData() != null) {
+                for (int i = 0; i < data.getClipData().getItemCount(); ++i) parts.add(data.getClipData().getItemAt(i).getUri());
+            } else if (data.getData() != null) {
+                parts.add(data.getData());
+            }
+            if (!parts.isEmpty()) startBuild(parts);
+            return;
+        }
+        if (data.getData() == null) {
             return;
         }
         final Uri uri = data.getData();
@@ -354,7 +492,8 @@ public final class LauncherActivity extends Activity {
         AppFiles.deleteRecursively(game);
         if (!root.renameTo(game)) throw new IOException("cannot move the imported data into place");
         AppFiles.deleteRecursively(staging);
-        return "Imported " + fileCount + " files. Tap Play to start.";
+        return "Imported " + fileCount + " files. "
+                + (gameBuilt() ? "Tap Play to start." : "Tap Build the Game to make it playable on this phone.");
     }
 
     /** A folder from the document picker: copied into the staging folder, checked, then swapped in. */

@@ -19,6 +19,11 @@
     <!-- Dual-screen devices (AYN Thor): touching the other screen takes the controller's focus; the game
          moves its task back to the front to take it back (ActivityManager.moveTaskToFront). -->
     <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <!-- The on-device builder: hours of compiling in a foreground service, with the screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="false"
@@ -48,5 +53,15 @@
             android:preferMinimalPostProcessing="true"
             android:theme="@style/GameTheme"
             android:configChanges="density|colorMode|touchscreen|mcc|mnc|layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation" />
+
+        <!-- Imports a disc image and builds the game from it on the phone (the on-device builder). -->
+        <service
+            android:name=".BuildService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Compiles the game from the player's own disc on the device (about an hour)" />
+        </service>
     </application>
 </manifest>

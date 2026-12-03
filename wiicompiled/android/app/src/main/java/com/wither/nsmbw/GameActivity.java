@@ -106,6 +106,33 @@ public final class GameActivity extends SDLActivity
         return new String[] {"main"};
     }
 
+    /**
+     * A PC-built APK carries libmain.so; the on-device builder's APK carries none, and the game is the library built
+     * on this phone (DeviceBuilder), loaded from the app's files.
+     */
+    private String phoneBuiltLibrary() {
+        if (new java.io.File(getApplicationInfo().nativeLibraryDir, "libmain.so").isFile()) return null;
+        final java.io.File built = com.wither.nsmbw.build.DeviceBuilder.builtLibrary(this);
+        return built != null ? built.getPath() : null;
+    }
+
+    @Override
+    public void loadLibraries() {
+        final String built = phoneBuiltLibrary();
+        if (built == null) {
+            super.loadLibraries();
+            return;
+        }
+        System.loadLibrary("png16");  // libmain.so needs it; it ships in the APK
+        System.load(built);
+    }
+
+    @Override
+    protected String getMainSharedObject() {
+        final String built = phoneBuiltLibrary();
+        return built != null ? built : super.getMainSharedObject();
+    }
+
     // The game's menus take taps and the remote hides while they are up; it comes back a moment
     // after they go, so it doesn't blink while one menu screen hands over to the next.
     private final android.os.Handler menuPoll = new android.os.Handler(android.os.Looper.getMainLooper());

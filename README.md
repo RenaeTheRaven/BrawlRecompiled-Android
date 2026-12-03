@@ -7,9 +7,13 @@ AYN Thor) and phones with a controller. All the credit for the port itself goes 
 authors; this fork adds the Android app and its features. If you are JosiahG and want this taken down, open an
 issue and it will be.
 
-**No game data or game code is included, and no APK is published.** You build the app yourself from your own copy
-of the game (USA, RSBE01): the build translates the game's code from your disc, so the APK it makes contains that
-code and is for you alone. Don't share it.
+**No game data or game code is included.** You make the game from your own copy (USA, RSBE01), one of two ways:
+
+- **On the device (no PC needed):** the *builder* APK holds only the tools: a translator, clang and lld, and the
+  game-independent runtime. Pick your disc image in the app and the device translates and compiles the game
+  itself (about 50 minutes on the AYN Thor). This APK contains nothing from the game, so it can be shared.
+- **On a PC:** the PC builder below makes an APK with the game already compiled in. That APK contains code
+  translated from your disc and is for you alone. Don't share it.
 
 ### Android features
 
@@ -44,8 +48,20 @@ go to `build-logs/`. Without the GUI: `python tools/android-builder/builder.py <
 On first start the app asks for the game's files: copy the extracted disc folder (the build leaves one in
 `Disc/DATA`), or a zip of it, to the device and pick it. Your saves stay in the app's folder.
 
-A build that runs on the device itself, so a shareable APK can build the game from your disc without a PC, is in
-the works.
+### Building on the device
+
+Download **BrawlRecompiled-builder.apk** from [Releases](https://github.com/RenaeTheRaven/BrawlRecompiled-Android/releases) (or make it yourself: [tools/ondevice/README.md](tools/ondevice/README.md)), install it and open it:
+
+1. Tap **Import Disc Image (.wbfs / .iso)…** and pick your disc (a split `.wbfs`: select the `.wbfs` and its
+   `.wbf1` together), or import the folder Dolphin extracted.
+2. The app extracts the game, then builds it: it links the game's modules, translates the code, compiles about 600
+   files and links the game. Leave it charging; you can use other apps meanwhile, and a stopped build carries on
+   where it stopped when you start it again.
+3. When it says the game is built, tap **Play**.
+
+It needs arm64 Android 11+, about 12 GB free during the build (8 for the game files, 3 to 4 for the build, most of
+it freed at the end), and a device with plenty of RAM: the translator alone uses about 6 GB (tested on a 16 GB AYN
+Thor). An app update with a new runtime asks for one more build.
 
 ### Licenses
 

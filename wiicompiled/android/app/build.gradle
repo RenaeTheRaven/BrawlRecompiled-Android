@@ -36,19 +36,30 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    // -Pbuilder: the on-device builder's APK, which holds no code made from the game: the build tools (clang, lld,
+    // the translator) and the prebuilt runtime, staged by tools/ondevice/stage-builder.py into ../native-builder. The
+    // phone builds libmain.so from the player's own disc. Without it: the PC-built APK (libmain.so inside).
+    def onDeviceBuilder = project.hasProperty('builder')
+
     sourceSets {
         main {
             // libmain.so and the runtime's data files are staged by tools/stage-android.ps1 from
             // the native build (wiicompiled/android-build); they are not checked in.
-            jniLibs.srcDirs = ['../native/jniLibs']
-            assets.srcDirs = ['../native/assets']
+            jniLibs.srcDirs = [onDeviceBuilder ? '../native-builder/jniLibs' : '../native/jniLibs']
+            assets.srcDirs = [onDeviceBuilder ? '../native-builder/assets' : '../native/assets']
         }
     }
 
     packagingOptions {
         jniLibs {
-            // Keep libmain.so uncompressed and page-aligned in the APK so it is mapped in place.
-            useLegacyPackaging false
+            // PC build: keep libmain.so uncompressed and page-aligned in the APK so it is mapped in place.
+            // Builder: the tools are programs the app runs, so they must be extracted to the native library folder.
+            useLegacyPackaging onDeviceBuilder
         }
+    }
+
+    androidResources {
+        // The builder's kit and translator are zips already.
+        noCompress 'zip'
     }
 }

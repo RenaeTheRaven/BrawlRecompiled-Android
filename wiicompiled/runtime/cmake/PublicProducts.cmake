@@ -24,6 +24,12 @@ if(EXISTS "${DATA_INIT_BLOB_ASM}")
     list(APPEND SOURCES "${DATA_INIT_BLOB_ASM}")
 endif()
 list(REMOVE_DUPLICATES SOURCES)
+if(MKW_PLATFORM_ANDROID)
+    # The on-device builder compiles everything made from the game (these two included) on the phone and links it
+    # with a prebuilt runtime: keep them out of the runtime's unity objects so those hold no game data.
+    set_source_files_properties("${DATA_INIT_FILE}" "${GUEST_SYMBOL_TABLE_FILE}"
+        PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+endif()
 
 if(MKW_PLATFORM_MACOS)
     find_library(MKW_IOKIT_FRAMEWORK IOKit REQUIRED)

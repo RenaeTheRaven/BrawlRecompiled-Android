@@ -8,3 +8,4 @@
 
 # libmain.so and the runtime's data files, staged from the native build by tools/stage-android.ps1.
 /native/
+/native-builder/
