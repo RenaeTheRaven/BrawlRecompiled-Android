@@ -35,6 +35,11 @@
 #include <vector>
 
 
+namespace GuestCodePatch {  // guest_code_patch.cpp: the handler's window
+void BeginCodeHandler();
+void EndCodeHandler();
+}  // namespace GuestCodePatch
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -383,7 +388,9 @@ std::string CheatFile() { return reinterpret_cast<const char*>(CheatFilePath().u
 
 void RunVbiHook(CpuContext* ctx) {
     if (Memory::Read32(kVbiHookSite) != BranchTo(kVbiHookSite, kHandlerEntry)) return;
+    GuestCodePatch::BeginCodeHandler();
     InvokeIndirectCpu(kHandlerEntry, ctx);
+    GuestCodePatch::EndCodeHandler();
     GuestCodePatch::Sync();
 }
 

@@ -12,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 #include "memory.h"
 #include "ppc_runtime.h"
@@ -788,6 +789,40 @@ void ReprotectExecutablePage(uint32_t address) {
     const uint32_t pageIndex = static_cast<uint32_t>(page >> 12);
     if (inside && ExecutableProtectedPages()[pageIndex] == 0 && ProtectRange(g_base + page, kHostPageSize, kProtRead)) {
         ExecutableProtectedPages()[pageIndex] = 1;
+    }
+}
+
+// Sets guarded pages' protection in runs of adjacent pages, one mprotect per run (GuestCodePatch's code handler
+// window: the pages its every run rewrites are opened before it and guarded again after). `pages` sorted, ascending.
+void SetExecutablePagesOpen(const std::vector<uint32_t>& pages, bool open) {
+    if (RequiresCheckedAccess() || g_base == nullptr || pages.empty()) return;
+    std::lock_guard<std::mutex> lock(StateMutex());
+    const auto& ranges = ExecutableRanges();
+    auto& flags = ExecutableProtectedPages();
+    size_t i = 0;
+    while (i < pages.size()) {
+        const uint64_t first = pages[i] & ~(kHostPageSize - 1u);
+        const auto wanted = [&](uint64_t page) {
+            const uint8_t flag = flags[static_cast<uint32_t>(page >> 12)];
+            if (open) return flag != 0;
+            return flag == 0 && std::any_of(ranges.begin(), ranges.end(), [&](const GuardedRange& range) {
+                       return page < range.end && page + kHostPageSize > range.start;
+                   });
+        };
+        if (!wanted(first)) { ++i; continue; }
+        uint64_t last = first;
+        size_t j = i + 1;
+        while (j < pages.size() && (pages[j] & ~(kHostPageSize - 1u)) == last + kHostPageSize &&
+               wanted(last + kHostPageSize)) {
+            last += kHostPageSize;
+            ++j;
+        }
+        if (ProtectRange(g_base + first, last + kHostPageSize - first, open ? kProtReadWrite : kProtRead)) {
+            for (uint64_t page = first; page <= last; page += kHostPageSize) {
+                flags[static_cast<uint32_t>(page >> 12)] = open ? 0 : 1;
+            }
+        }
+        i = j;
     }
 }
 

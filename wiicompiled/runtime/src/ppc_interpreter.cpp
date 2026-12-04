@@ -35,6 +35,11 @@
 #include "runtime_log.h"
 #include "system_bridge.h"
 
+namespace GuestCodePatch {  // guest_code_patch.cpp
+void BeginCodeHandler();
+void EndCodeHandler();
+}  // namespace GuestCodePatch
+
 namespace PpcInterpreter {
 namespace {
 
@@ -168,6 +173,26 @@ struct Frame {
     uint32_t pc;
     ThreadState* ts;
 };
+
+// A store of what memory already holds changes nothing, and is skipped. Mods' code handlers (REX's runs here) rewrite
+// their hooks in the game's code with the same words many times a frame: each such store would trap on the guarded
+// page and send it through a compare and a re-guard. Only main memory (the cached MEM1 and MEM2 views) is read first:
+// elsewhere a read can have effects (the gather pipe, device registers).
+inline bool PlainRam(uint32_t ea) {
+    return (ea >= 0x80000000u && ea < 0x81800000u) || (ea >= 0x90000000u && ea < 0x94000000u);
+}
+inline void StoreChanged32(uint32_t ea, uint32_t value) {
+    if (PlainRam(ea) && MemoryInline::FlatRead32(ea) == value) return;
+    MemoryInline::FlatWrite32(ea, value);
+}
+inline void StoreChanged16(uint32_t ea, uint16_t value) {
+    if (PlainRam(ea) && MemoryInline::FlatRead16(ea) == value) return;
+    MemoryInline::FlatWrite16(ea, value);
+}
+inline void StoreChanged8(uint32_t ea, uint8_t value) {
+    if (PlainRam(ea) && MemoryInline::FlatRead8(ea) == value) return;
+    MemoryInline::FlatWrite8(ea, value);
+}
 
 inline uint32_t Bits(uint32_t w, int from, int count) { return (w >> from) & ((1u << count) - 1u); }
 inline uint32_t RD(uint32_t w) { return Bits(w, 21, 5); }
@@ -321,9 +346,17 @@ bool Call(Frame& f, uint32_t target, uint32_t returnTo) {
 // return address, so the frame is done; false when the tail caller was code interpreted inside this frame (a mod's
 // function called from here), which then continues at lr. Returning from the frame there would abandon the rest of
 // the function the frame was entered for.
+constexpr uint32_t kGeckoHandlerEntry = 0x800018A8u;  // hle/gecko.cpp: hooks branch here
+
 bool TailCall(Frame& f, uint32_t target, uint32_t returnAddress) {
     const uint32_t back = f.ctx->lr & ~3u;
-    InvokeIndirectCpu(target, f.ctx);
+    if (target == kGeckoHandlerEntry) {  // a Gecko hook ending a patched function: the code handler's window
+        ::GuestCodePatch::BeginCodeHandler();
+        InvokeIndirectCpu(target, f.ctx);
+        ::GuestCodePatch::EndCodeHandler();
+    } else {
+        InvokeIndirectCpu(target, f.ctx);
+    }
     ForgetVolatileForms(f);
     f.ctx->lr = back;
     return back == (returnAddress & ~3u);
@@ -623,14 +656,14 @@ void Run(CpuContext* ctx, uint32_t entry) {
             }
             case 146: c->msr = c->gpr[d]; break;
             case 150:  // stwcx.: always succeeds (one core, no reservations lost)
-                MemoryInline::FlatWrite32(EaX(c, w), c->gpr[d]);
+                StoreChanged32(EaX(c, w), c->gpr[d]);
                 c->cr = (c->cr & 0x0FFFFFFFu) | 0x20000000u | ((c->xer & kXerSo) ? 0x10000000u : 0u);
                 break;
-            case 151: MemoryInline::FlatWrite32(EaX(c, w), c->gpr[d]); break;
-            case 183: { const uint32_t ea = EaX(c, w); MemoryInline::FlatWrite32(ea, c->gpr[d]); c->gpr[a] = ea; break; }
+            case 151: StoreChanged32(EaX(c, w), c->gpr[d]); break;
+            case 183: { const uint32_t ea = EaX(c, w); StoreChanged32(ea, c->gpr[d]); c->gpr[a] = ea; break; }
             case 210: case 242: break;  // mtsr, mtsrin
-            case 215: MemoryInline::FlatWrite8(EaX(c, w), static_cast<uint8_t>(c->gpr[d])); break;
-            case 247: { const uint32_t ea = EaX(c, w); MemoryInline::FlatWrite8(ea, static_cast<uint8_t>(c->gpr[d])); c->gpr[a] = ea; break; }
+            case 215: StoreChanged8(EaX(c, w), static_cast<uint8_t>(c->gpr[d])); break;
+            case 247: { const uint32_t ea = EaX(c, w); StoreChanged8(ea, static_cast<uint8_t>(c->gpr[d])); c->gpr[a] = ea; break; }
             case 279: c->gpr[d] = MemoryInline::FlatRead16(EaX(c, w)); break;
             case 284: result = ~(c->gpr[d] ^ c->gpr[b]); writeA = true; break;
             case 311: { const uint32_t ea = EaX(c, w); c->gpr[d] = MemoryInline::FlatRead16(ea); c->gpr[a] = ea; break; }
@@ -639,9 +672,9 @@ void Run(CpuContext* ctx, uint32_t entry) {
             case 343: c->gpr[d] = static_cast<uint32_t>(static_cast<int16_t>(MemoryInline::FlatRead16(EaX(c, w)))); break;
             case 371: c->gpr[d] = ((b << 5) | a) == 269 ? PPC_Mftbu() : PPC_Mftb(); break;
             case 375: { const uint32_t ea = EaX(c, w); c->gpr[d] = static_cast<uint32_t>(static_cast<int16_t>(MemoryInline::FlatRead16(ea))); c->gpr[a] = ea; break; }
-            case 407: MemoryInline::FlatWrite16(EaX(c, w), static_cast<uint16_t>(c->gpr[d])); break;
+            case 407: StoreChanged16(EaX(c, w), static_cast<uint16_t>(c->gpr[d])); break;
             case 412: result = c->gpr[d] | ~c->gpr[b]; writeA = true; break;
-            case 439: { const uint32_t ea = EaX(c, w); MemoryInline::FlatWrite16(ea, static_cast<uint16_t>(c->gpr[d])); c->gpr[a] = ea; break; }
+            case 439: { const uint32_t ea = EaX(c, w); StoreChanged16(ea, static_cast<uint16_t>(c->gpr[d])); c->gpr[a] = ea; break; }
             case 444: result = c->gpr[d] | c->gpr[b]; writeA = true; break;
             case 467: WriteSpr(c, (b << 5) | a, c->gpr[d]); break;
             case 476: result = ~(c->gpr[d] & c->gpr[b]); writeA = true; break;
@@ -666,7 +699,7 @@ void Run(CpuContext* ctx, uint32_t entry) {
             }
             case 599: SetScalar(f, d, MemoryInline::FlatReadFloat64(EaX(c, w))); break;  // lfdx
             case 631: { const uint32_t ea = EaX(c, w); SetScalar(f, d, MemoryInline::FlatReadFloat64(ea)); c->gpr[a] = ea; break; }
-            case 662: MemoryInline::FlatWrite32(EaX(c, w), __builtin_bswap32(c->gpr[d])); break;  // stwbrx
+            case 662: StoreChanged32(EaX(c, w), __builtin_bswap32(c->gpr[d])); break;  // stwbrx
             case 663: MemoryInline::FlatWriteFloat32(EaX(c, w), Scalar(f, d)); break;  // stfsx
             case 695: { const uint32_t ea = EaX(c, w); MemoryInline::FlatWriteFloat32(ea, Scalar(f, d)); c->gpr[a] = ea; break; }
             case 661: case 725: {  // stswx, stswi
@@ -674,7 +707,7 @@ void Run(CpuContext* ctx, uint32_t entry) {
                 uint32_t n = xo == 661 ? (c->xer & 0x7Fu) : b ? b : 32, r = d - 1;
                 for (uint32_t k = 0; k < n; ++k) {
                     if (k % 4 == 0) r = (r + 1) & 31u;
-                    MemoryInline::FlatWrite8(ea++, static_cast<uint8_t>(c->gpr[r] >> (24 - 8 * (k % 4))));
+                    StoreChanged8(ea++, static_cast<uint8_t>(c->gpr[r] >> (24 - 8 * (k % 4))));
                 }
                 break;
             }
@@ -697,10 +730,10 @@ void Run(CpuContext* ctx, uint32_t entry) {
                 writeA = true;
                 break;
             }
-            case 918: MemoryInline::FlatWrite16(EaX(c, w), __builtin_bswap16(static_cast<uint16_t>(c->gpr[d]))); break;
+            case 918: StoreChanged16(EaX(c, w), __builtin_bswap16(static_cast<uint16_t>(c->gpr[d]))); break;
             case 922: result = static_cast<uint32_t>(static_cast<int16_t>(c->gpr[d])); writeA = true; break;
             case 954: result = static_cast<uint32_t>(static_cast<int8_t>(c->gpr[d])); writeA = true; break;
-            case 983: MemoryInline::FlatWrite32(EaX(c, w), static_cast<uint32_t>(c->fpr[d].raw)); break;  // stfiwx
+            case 983: StoreChanged32(EaX(c, w), static_cast<uint32_t>(c->fpr[d].raw)); break;  // stfiwx
             case 1014: {  // dcbz
                 const uint32_t ea = EaX(c, w) & ~31u;
                 for (uint32_t k = 0; k < 32; k += 4) MemoryInline::FlatWrite32(ea + k, 0);
@@ -718,16 +751,16 @@ void Run(CpuContext* ctx, uint32_t entry) {
         case 33: { const uint32_t ea = Ea(c, w); c->gpr[RD(w)] = MemoryInline::FlatRead32(ea); c->gpr[RA(w)] = ea; break; }
         case 34: c->gpr[RD(w)] = MemoryInline::FlatRead8(Ea(c, w)); break;
         case 35: { const uint32_t ea = Ea(c, w); c->gpr[RD(w)] = MemoryInline::FlatRead8(ea); c->gpr[RA(w)] = ea; break; }
-        case 36: MemoryInline::FlatWrite32(Ea(c, w), c->gpr[RD(w)]); break;
-        case 37: { const uint32_t ea = Ea(c, w); MemoryInline::FlatWrite32(ea, c->gpr[RD(w)]); c->gpr[RA(w)] = ea; break; }
-        case 38: MemoryInline::FlatWrite8(Ea(c, w), static_cast<uint8_t>(c->gpr[RD(w)])); break;
-        case 39: { const uint32_t ea = Ea(c, w); MemoryInline::FlatWrite8(ea, static_cast<uint8_t>(c->gpr[RD(w)])); c->gpr[RA(w)] = ea; break; }
+        case 36: StoreChanged32(Ea(c, w), c->gpr[RD(w)]); break;
+        case 37: { const uint32_t ea = Ea(c, w); StoreChanged32(ea, c->gpr[RD(w)]); c->gpr[RA(w)] = ea; break; }
+        case 38: StoreChanged8(Ea(c, w), static_cast<uint8_t>(c->gpr[RD(w)])); break;
+        case 39: { const uint32_t ea = Ea(c, w); StoreChanged8(ea, static_cast<uint8_t>(c->gpr[RD(w)])); c->gpr[RA(w)] = ea; break; }
         case 40: c->gpr[RD(w)] = MemoryInline::FlatRead16(Ea(c, w)); break;
         case 41: { const uint32_t ea = Ea(c, w); c->gpr[RD(w)] = MemoryInline::FlatRead16(ea); c->gpr[RA(w)] = ea; break; }
         case 42: c->gpr[RD(w)] = static_cast<uint32_t>(static_cast<int16_t>(MemoryInline::FlatRead16(Ea(c, w)))); break;
         case 43: { const uint32_t ea = Ea(c, w); c->gpr[RD(w)] = static_cast<uint32_t>(static_cast<int16_t>(MemoryInline::FlatRead16(ea))); c->gpr[RA(w)] = ea; break; }
-        case 44: MemoryInline::FlatWrite16(Ea(c, w), static_cast<uint16_t>(c->gpr[RD(w)])); break;
-        case 45: { const uint32_t ea = Ea(c, w); MemoryInline::FlatWrite16(ea, static_cast<uint16_t>(c->gpr[RD(w)])); c->gpr[RA(w)] = ea; break; }
+        case 44: StoreChanged16(Ea(c, w), static_cast<uint16_t>(c->gpr[RD(w)])); break;
+        case 45: { const uint32_t ea = Ea(c, w); StoreChanged16(ea, static_cast<uint16_t>(c->gpr[RD(w)])); c->gpr[RA(w)] = ea; break; }
         case 46: {  // lmw
             uint32_t ea = Ea(c, w);
             for (uint32_t r = RD(w); r < 32; ++r, ea += 4) c->gpr[r] = MemoryInline::FlatRead32(ea);
@@ -735,7 +768,7 @@ void Run(CpuContext* ctx, uint32_t entry) {
         }
         case 47: {  // stmw
             uint32_t ea = Ea(c, w);
-            for (uint32_t r = RD(w); r < 32; ++r, ea += 4) MemoryInline::FlatWrite32(ea, c->gpr[r]);
+            for (uint32_t r = RD(w); r < 32; ++r, ea += 4) StoreChanged32(ea, c->gpr[r]);
             break;
         }
         case 48: SetScalar(f, RD(w), MemoryInline::FlatReadFloat32(Ea(c, w))); break;

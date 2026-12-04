@@ -176,7 +176,10 @@ bool LinkAtHome(uint32_t header, uint32_t gameBss) {
         // pre-linked image but for the patches: LinkModule compares the two after the link, and only the functions
         // that differ run in the interpreter.
         if (m->resident && header == m->image) {
-            if (gameBss == m->bss && SameLayout(index, header)) {
+            // sora_melee only: it runs every match frame, where interpreting it cost a fifth of the frame. The menus
+            // stay interpreted whole: with REX, the compared sora_menu_sel_char's Random picked fighter kinds REX does
+            // not have (an unknown kind 130 loading Pokemon Trainer's modules, and the game halted).
+            if (std::strcmp(m->name, "sora_melee") == 0 && gameBss == m->bss && SameLayout(index, header)) {
                 g_comparePending = header;
             } else {
                 if (gameBss != m->bss) {

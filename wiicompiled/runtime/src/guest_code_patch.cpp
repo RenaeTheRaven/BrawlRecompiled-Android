@@ -33,6 +33,10 @@ extern "C" const uint32_t g_mkwGuardedFunctionCount;
 extern "C" const uint32_t g_mkwInlinedLeaves[];
 extern "C" const uint32_t g_mkwInlinedLeafCount;
 
+namespace GuestFlat {
+void SetExecutablePagesOpen(const std::vector<uint32_t>& pages, bool open);  // guest_flat_memory.cpp
+}
+
 namespace {
 
 constexpr uint32_t kPage = 4096;
@@ -46,16 +50,17 @@ std::unordered_map<uint32_t, std::unique_ptr<std::array<uint8_t, kPage>>> g_pris
 // mod's code keeps writing is compared after every patched call, hundreds of times a frame in REX) needs nothing new.
 // Dropped with the pristine copy and when patched flags are cleared, so the next Sync looks at the page again.
 std::unordered_map<uint32_t, std::unique_ptr<std::array<uint8_t, kPage>>> g_synced;
-// Guarded pages a mod writes again and again with what they already hold (REX's code handler rewrites its hooks in
-// sora_melee many times a frame): each store would trap, and the page be compared and guarded again, and loading
-// crawls. A page written in more than kHotPageWrites syncs between two frames stays open: no trap, compared once a
-// frame by SyncFrame, so a real change there is found a frame late at most. Only in ResetPristineTo's modules;
-// cleared with the pristine copy (a relink).
-constexpr uint32_t kHotPageWrites = 16;
-std::unordered_map<uint32_t, uint32_t> g_pageChanges;
-std::vector<std::pair<uint32_t, uint32_t>> g_reusedRanges;  // ResetPristineTo's modules: only their pages go hot
-std::unordered_set<uint32_t> g_openPages;
-std::atomic<bool> g_anyOpen{false};  // g_openPages is not empty
+// The code handler's window. Hooked at a function the game calls ~190 times a second (REX: hooktype 7, the audio
+// frame), the handler rewrites its codes' words in the game's code on every run, mostly with what they already hold.
+// Each of those pages trapped on the first store of every run, and was compared and guarded again after it: with
+// sora_melee guarded too, ~150000 traps a second, and the game crawled. A page the handler writes in kHandlerHotRuns
+// runs is opened for the handler's runs only (one mprotect per run of adjacent pages), and compared and guarded again
+// after each: any other code's store there still traps at once. Game thread only (the handler runs there).
+constexpr uint32_t kHandlerHotRuns = 4;
+uint32_t g_handlerDepth = 0;
+std::unordered_set<uint32_t> g_handlerWritten;          // pages that trapped during this handler run
+std::unordered_map<uint32_t, uint32_t> g_handlerRuns;   // page: handler runs it trapped in
+std::vector<uint32_t> g_handlerPages;                   // hot pages, sorted
 std::unordered_set<uint32_t> g_dirty;                                              // page addresses written since Sync
 std::unordered_map<uint32_t, uint32_t> g_sites;  // every word a mod patched, and what it wrote there (guest order)
 std::unordered_set<uint32_t> g_reported;                                           // functions logged as patched
@@ -116,8 +121,8 @@ void SnapshotLocked(uint32_t start, uint32_t end) {
         auto& slot = g_pristine[page];
         if (!slot) slot = std::make_unique<std::array<uint8_t, kPage>>();
         g_synced.erase(page);
-        g_pageChanges.erase(page);
-        g_openPages.erase(page);
+        g_handlerRuns.erase(page);
+        g_handlerPages.erase(std::remove(g_handlerPages.begin(), g_handlerPages.end(), page), g_handlerPages.end());
         if (Memory::Contains(page, kPage)) std::memcpy(slot->data(), Memory::GetPointer(page, kPage), kPage);
     }
 }
@@ -187,9 +192,6 @@ void ResetPristineTo(uint32_t start, uint32_t end, const uint8_t* disc) {
             g_dirty.insert(page);
         }
         g_anyDirty.store(true, std::memory_order_release);
-        if (std::find(g_reusedRanges.begin(), g_reusedRanges.end(), std::make_pair(start, end)) == g_reusedRanges.end()) {
-            g_reusedRanges.emplace_back(start, end);
-        }
         for (int64_t index = FunctionIndex(start); index >= 0 && index < static_cast<int64_t>(g_mkwGuardedFunctionCount); ++index) {
             const uint32_t function = g_mkwGuardedFunctionStarts[index];
             if (function >= end) break;
@@ -223,36 +225,23 @@ bool NoteWrite(uint32_t address) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!IsGuardedPageLocked(address & ~(kPage - 1))) return false;
     g_dirty.insert(address & ~(kPage - 1));
+    if (g_handlerDepth != 0) g_handlerWritten.insert(address & ~(kPage - 1));
     g_anyDirty.store(true, std::memory_order_release);
     return true;
 }
 
 namespace {
 
-void OpenHotPageLocked(uint32_t page) {
-    if (!g_openPages.insert(page).second) return;
-    g_anyOpen.store(true, std::memory_order_release);
-    if (g_openPages.size() == 1 || g_openPages.size() % 64 == 0) {
-        RT_LOGF(RT_TAG_MOD, "[mods] %zu code page(s) rewritten again and again by a mod: left open, compared once a "
-                "frame (latest 0x%08X)\n", g_openPages.size(), page);
-    }
-}
-
 // An edge page's data stores would trap again after every Sync (and Sync follows every patched call): it stays open,
 // compared at each Sync, until the frame's SyncFrame guards it again.
 void SyncPages(bool frame) {
-    if (!g_anyDirty.load(std::memory_order_acquire) && !(frame && g_anyOpen.load(std::memory_order_acquire))) return;
+    if (!g_anyDirty.load(std::memory_order_acquire)) return;
     std::vector<uint32_t> pages;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_dirty.empty() && !(frame && !g_openPages.empty())) return;
+        if (g_dirty.empty()) return;
         pages.assign(g_dirty.begin(), g_dirty.end());
         g_dirty.clear();
-        if (frame) {
-            for (const uint32_t page : g_openPages) {
-                if (std::find(pages.begin(), pages.end(), page) == pages.end()) pages.push_back(page);
-            }
-        }
         for (const uint32_t page : pages) {
             if (!frame && IsEdgePageLocked(page)) g_dirty.insert(page);
         }
@@ -262,12 +251,6 @@ void SyncPages(bool frame) {
             if (found == g_pristine.end() || !Memory::Contains(page, kPage)) continue;
             const uint8_t* now = Memory::GetPointer(page, kPage);
             const uint8_t* was = found->second->data();
-            const bool reusable = std::any_of(g_reusedRanges.begin(), g_reusedRanges.end(), [&](const auto& r) {
-                return page >= (r.first & ~(kPage - 1)) && page < r.second;
-            });
-            if (reusable && g_openPages.count(page) == 0 && ++g_pageChanges[page] > kHotPageWrites) {
-                OpenHotPageLocked(page);
-            }
             auto& synced = g_synced[page];
             if (synced && std::memcmp(now, synced->data(), kPage) == 0) continue;
             if (!synced) synced = std::make_unique<std::array<uint8_t, kPage>>();
@@ -301,21 +284,52 @@ void SyncPages(bool frame) {
             pages.erase(std::remove_if(pages.begin(), pages.end(), [](uint32_t page) { return IsEdgePageLocked(page); }),
                         pages.end());
         }
-        pages.erase(std::remove_if(pages.begin(), pages.end(), [](uint32_t page) { return g_openPages.count(page) != 0; }),
-                    pages.end());
     }
-    for (const uint32_t page : pages) GuestFlat::ReprotectExecutablePage(page);
+    std::sort(pages.begin(), pages.end());
+    GuestFlat::SetExecutablePagesOpen(pages, false);
 }
 
 } // namespace
 
 void Sync() { SyncPages(false); }
 
-void SyncFrame() {
-    SyncPages(true);
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_pageChanges.clear();
+void BeginCodeHandler() {
+    std::vector<uint32_t> pages;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_handlerDepth++ != 0) return;
+        g_handlerWritten.clear();
+        pages = g_handlerPages;
+    }
+    GuestFlat::SetExecutablePagesOpen(pages, true);
 }
+
+void EndCodeHandler() {
+    std::vector<uint32_t> pages;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_handlerDepth == 0 || --g_handlerDepth != 0) return;
+        const size_t before = g_handlerPages.size();
+        for (const uint32_t page : g_handlerWritten) {
+            if (++g_handlerRuns[page] == kHandlerHotRuns) {
+                g_handlerPages.insert(std::lower_bound(g_handlerPages.begin(), g_handlerPages.end(), page), page);
+            }
+        }
+        g_handlerWritten.clear();
+        if (g_handlerPages.size() / 64 != before / 64 || (before == 0 && !g_handlerPages.empty())) {
+            RT_LOGF(RT_TAG_MOD, "[mods] the code handler rewrites %zu guarded page(s) on every run: opened for its "
+                    "runs only\n", g_handlerPages.size());
+        }
+        // Compared now, as a trap would have had them compared (SyncPages skips a page unchanged since last time).
+        for (const uint32_t page : g_handlerPages) g_dirty.insert(page);
+        if (!g_handlerPages.empty()) g_anyDirty.store(true, std::memory_order_release);
+        pages = g_handlerPages;
+    }
+    SyncPages(false);
+    GuestFlat::SetExecutablePagesOpen(pages, false);  // SyncPages guards one page at a time; these in runs
+}
+
+void SyncFrame() { SyncPages(true); }
 
 void ResetPristine(uint32_t start, uint32_t end) {
     {
