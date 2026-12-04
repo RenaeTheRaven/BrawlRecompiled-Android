@@ -22,6 +22,11 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <chrono>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <sys/system_properties.h>
+#endif
 
 #include "abi_bridge.h"
 #include "memory.h"
@@ -43,9 +48,84 @@ std::atomic<uint64_t> g_instructions{0};
 // The last addresses interpreted code jumped to on this thread (taken branches, calls, returns), oldest first
 // once wrapped: the trail behind a fault in a mod's code.
 constexpr uint32_t kRecentBranches = 64;
-thread_local uint32_t t_recentBranches[kRecentBranches];
-thread_local uint32_t t_recentBranchCount = 0;
-thread_local uint32_t t_lastPc = 0;
+struct LookupEntry {
+    uint32_t address;  // 1 (no code address is odd): empty
+    const TranslatedFunctionInfo* info;
+};
+constexpr uint32_t kLookupEntries = 1u << 14;
+constexpr uint32_t kSeenEntries = 1u << 14;
+
+// The interpreter's per-thread state, in one block: the game is a shared library, so each thread_local is a TLS
+// descriptor call on Android, and Run fetches this once per entry instead of on every instruction and branch.
+struct ThreadState {
+    uint32_t recentBranches[kRecentBranches];
+    uint32_t recentBranchCount = 0;
+    uint32_t lastPc = 0;
+    uint32_t seen[kSeenEntries] = {};  // entries already logged (direct-mapped, in front of the set in Run)
+    LookupEntry* lookup = nullptr;     // TranslatedAt's answers, allocated on first use
+    std::unordered_map<uint32_t, std::pair<uint64_t, uint64_t>>* profile = nullptr;  // entry: instructions, calls
+    std::chrono::steady_clock::time_point profileStart{};
+};
+
+// BRAWL_INTERP_PROFILE=1 (or, on Android, `setprop debug.brawl.interp_profile 1` before the game starts): every
+// 10 s, the entries the interpreter spent the most instructions in on each thread, to see which code a mod makes the
+// game interpret (its own, or the game's functions it patched or that hold an inlined copy of a patched one).
+bool ProfileEnabled() {
+    static const bool enabled = [] {
+        if (std::getenv("BRAWL_INTERP_PROFILE") != nullptr) return true;
+#if defined(__ANDROID__)
+        char value[PROP_VALUE_MAX] = {};
+        if (__system_property_get("debug.brawl.interp_profile", value) > 0 && value[0] == '1') return true;
+#endif
+        return false;
+    }();
+    return enabled;
+}
+thread_local ThreadState t_state;
+
+void ProfileReport(ThreadState& ts) {
+    std::vector<std::pair<uint32_t, std::pair<uint64_t, uint64_t>>> rows(ts.profile->begin(), ts.profile->end());
+    ts.profile->clear();
+    uint64_t total = 0;
+    for (const auto& r : rows) total += r.second.first;
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+    std::string text = "interpreter profile (10 s): " + std::to_string(total) + " instructions in " +
+                       std::to_string(rows.size()) + " entries\n";
+    char line[160];
+    for (size_t i = 0; i < rows.size() && i < 60; ++i) {
+        const uint32_t entry = rows[i].first;
+        std::snprintf(line, sizeof(line), "  %08X %5.1f%% %12llu instr %9llu calls %s\n", entry,
+                      total ? rows[i].second.first * 100.0 / total : 0.0, (unsigned long long)rows[i].second.first,
+                      (unsigned long long)rows[i].second.second,
+                      TranslatedFunctionRegistry::FindByAddressPtr(entry) != nullptr ? "game (translated)" : "mod/untranslated");
+        text += line;
+    }
+#if defined(__ANDROID__)
+    __android_log_write(ANDROID_LOG_INFO, "BrawlInterp", text.c_str());
+#endif
+    RT_LOGF(RT_TAG_RUNTIME, "%s", text.c_str());
+}
+
+// Adds a Run frame's instructions to its entry when profiling, at whichever return the frame leaves by.
+struct ProfileScope {
+    ThreadState& ts;
+    uint32_t entry;
+    const uint64_t& executed;
+    ~ProfileScope() {
+        if (!ProfileEnabled()) return;
+        if (ts.profile == nullptr) {
+            ts.profile = new std::unordered_map<uint32_t, std::pair<uint64_t, uint64_t>>();
+            ts.profileStart = std::chrono::steady_clock::now();
+        }
+        auto& row = (*ts.profile)[entry];
+        row.first += executed;
+        if (++row.second % 256 == 0 &&
+            std::chrono::steady_clock::now() - ts.profileStart > std::chrono::seconds(10)) {
+            ProfileReport(ts);
+            ts.profileStart = std::chrono::steady_clock::now();
+        }
+    }
+};
 
 // BRAWL_TRACE_PC=<hex>,<hex>...: a debugging aid for mods; the registers whenever interpreted code reaches one of
 // those addresses (the first 20 times each).
@@ -86,6 +166,7 @@ struct Frame {
     CpuContext* ctx;
     Form form[32];
     uint32_t pc;
+    ThreadState* ts;
 };
 
 inline uint32_t Bits(uint32_t w, int from, int count) { return (w >> from) & ((1u << count) - 1u); }
@@ -209,12 +290,28 @@ void ForgetVolatileForms(Frame& f) {
     f.form[1] = Form::Scalar;
 }
 
+// Whether a branch target is a translated function's start, asked for every call and for every b/bctr the
+// interpreted code takes, loops included. The registry's own memo has 512 entries shared with all translated indirect
+// calls, so a mod's code running here (REX's, every match frame) thrashed it into the registry's hash map
+// on most branches. The registry does not change once published, so the answers are kept here, per thread.
+const TranslatedFunctionInfo* TranslatedAt(Frame& f, uint32_t target) {
+    if (!TranslatedFunctionRegistry::IsLookupPublished()) return TranslatedFunctionRegistry::FindByAddressPtr(target);
+    LookupEntry*& table = f.ts->lookup;
+    if (table == nullptr) {
+        table = new LookupEntry[kLookupEntries];
+        for (uint32_t i = 0; i < kLookupEntries; ++i) table[i] = {1u, nullptr};
+    }
+    LookupEntry& e = table[((target >> 2) * 2654435761u) >> 18];
+    if (e.address != target) e = {target, TranslatedFunctionRegistry::FindByAddressPtr(target)};
+    return e.info;
+}
+
 // A call (bl, bcl, blrl, bctrl). Translated, native and patched code runs through the function registry; other code
 // (a mod's) returns false and is interpreted right here, as the processor would run it: code that does not return the
 // usual way (bl to read its own address, a hook that branches back) must not leave a host call frame behind.
 bool Call(Frame& f, uint32_t target, uint32_t returnTo) {
     f.ctx->lr = returnTo;
-    if (TranslatedFunctionRegistry::FindByAddressPtr(target) == nullptr && CanRun(target)) return false;
+    if (TranslatedAt(f, target) == nullptr && CanRun(target)) return false;
     InvokeIndirectCpu(target, f.ctx);
     ForgetVolatileForms(f);
     return true;
@@ -235,11 +332,12 @@ bool TailCall(Frame& f, uint32_t target, uint32_t returnAddress) {
 }  // namespace
 
 void DumpRecentBranches() {
-    const uint32_t count = std::min(t_recentBranchCount, kRecentBranches);
+    const ThreadState& ts = t_state;
+    const uint32_t count = std::min(ts.recentBranchCount, kRecentBranches);
     std::string trail;
     char item[12];
     for (uint32_t i = 0; i < count; ++i) {
-        std::snprintf(item, sizeof(item), " %08X", t_recentBranches[(t_recentBranchCount - count + i) % kRecentBranches]);
+        std::snprintf(item, sizeof(item), " %08X", ts.recentBranches[(ts.recentBranchCount - count + i) % kRecentBranches]);
         trail += item;
     }
     RT_LOGF(RT_TAG_RUNTIME, "interpreter: last %u branch targets on this thread, oldest first:%s\n", count, trail.c_str());
@@ -254,9 +352,12 @@ bool CanRun(uint32_t address) {
 }
 
 void Run(CpuContext* ctx, uint32_t entry) {
-    // Each entry is logged once; the per-thread set keeps the lock off the path of every later call.
+    // Each entry is logged once; the per-thread set keeps the lock off the path of every later call, and the small
+    // direct-mapped array in front of it keeps the set's hashing off it too (a REX match enters here constantly).
+    ThreadState& ts = t_state;
+    uint32_t& slot = ts.seen[((entry >> 2) * 2654435761u) >> 18];
     thread_local std::unordered_set<uint32_t> seen;
-    if (seen.insert(entry).second) {
+    if (slot != entry && (slot = entry, seen.insert(entry).second)) {
         static std::mutex logMutex;
         static std::unordered_set<uint32_t> logged;
         std::lock_guard<std::mutex> lock(logMutex);
@@ -265,20 +366,21 @@ void Run(CpuContext* ctx, uint32_t entry) {
                     entry, ctx->lr);
         }
     }
-    Frame f{ctx, {}, entry};
+    Frame f{ctx, {}, entry, &ts};
     // Callers hand FPRs over in the scalar CpuContext form (the translator's entry contract), so a float argument
     // consumed by a paired op is splatted to both lanes, as lfs/fadds leave it on the hardware.
     for (auto& form : f.form) form = Form::Scalar;
     const uint32_t returnAddress = ctx->lr;
     uint64_t executed = 0;
+    ProfileScope profileScope{ts, entry, executed};
     const auto& tracePcs = TracePcs();
     for (;;) {
         const uint32_t pc = f.pc;
         const uint32_t w = MemoryInline::FlatRead32(pc);
         ctx->pc = pc;
         ++executed;
-        if (pc != t_lastPc + 4) t_recentBranches[t_recentBranchCount++ % kRecentBranches] = pc;
-        t_lastPc = pc;
+        if (pc != ts.lastPc + 4) ts.recentBranches[ts.recentBranchCount++ % kRecentBranches] = pc;
+        ts.lastPc = pc;
         if (!tracePcs.empty() && std::find(tracePcs.begin(), tracePcs.end(), pc) != tracePcs.end()) TracePc(ctx, pc);
         uint32_t next = pc + 4;
         CpuContext* const c = ctx;
@@ -381,7 +483,7 @@ void Run(CpuContext* ctx, uint32_t entry) {
             if (target < 0x01800000u) target |= 0x80000000u;
             if (w & 1u) { if (!Call(f, target, pc + 4)) next = target; break; }
             // A branch to another function's start is a tail call (a Gecko hook ending a function with b 0x800018A8).
-            if (TranslatedFunctionRegistry::FindByAddressPtr(target) != nullptr) {
+            if (TranslatedAt(f, target) != nullptr) {
                 if (TailCall(f, target, returnAddress)) { g_instructions.fetch_add(executed, std::memory_order_relaxed); return; }
                 next = c->lr & ~3u;
                 break;
@@ -418,7 +520,7 @@ void Run(CpuContext* ctx, uint32_t entry) {
                 if (BranchTaken(c, RD(w) | 0x04u, RA(w))) {
                     if (w & 1u) { if (!Call(f, target, pc + 4)) next = target; break; }
                     // bctr: a switch-table jump inside this function, or a tail call to another function.
-                    if (TranslatedFunctionRegistry::FindByAddressPtr(target) != nullptr) {
+                    if (TranslatedAt(f, target) != nullptr) {
                         if (TailCall(f, target, returnAddress)) { g_instructions.fetch_add(executed, std::memory_order_relaxed); return; }
                         next = c->lr & ~3u;
                         break;

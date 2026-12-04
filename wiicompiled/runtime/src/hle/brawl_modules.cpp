@@ -26,6 +26,10 @@
 extern "C" void func_801DD964(CpuContext* ctx);  // Link(module, bss, fixed), translated
 extern "C" void func_801DD6A4(CpuContext* ctx);  // Relocate(imported-from or null for main, importer), translated
 
+namespace GuestCodePatch {
+void ResetPristineTo(uint32_t start, uint32_t end, const uint8_t* disc);  // guest_code_patch.cpp
+}
+
 namespace {
 
 struct BrawlModule {
@@ -126,6 +130,32 @@ void RedirectHome(uint32_t header) {
     }
 }
 
+uint32_t g_comparePending = 0;  // a resident module's header LinkModule compares with the disc's after its link
+
+// The disc's code sections are in the module in the game's buffer (unlinked: section offsets relative to it) where
+// and as big as the disc has them, so its linked code can be compared with the disc's pre-linked image word by word.
+// Nothing else needs to match: a function whose code or relocated references differ (data moved, an import resolved
+// elsewhere) is one the comparison finds, and runs in the interpreter. Mods add sections (REX makes the end of
+// sora_melee's .data a code section, and grows .ctors), and code there is not translated, so it is interpreted.
+bool SameLayout(size_t index, uint32_t header) {
+    const BrawlModule& m = kModules[index];
+    const uint32_t count = Memory::Read32(header + 0x0Cu);
+    const uint32_t mine = Memory::Read32(header + 0x10u);
+    for (const auto& [offset, size] : HomeCodeSections(index)) {
+        bool found = false;
+        for (uint32_t i = 1; i < count && !found; ++i) {
+            found = Memory::Read32(header + mine + i * 8u) == (offset | 1u) &&
+                    Memory::Read32(header + mine + i * 8u + 4u) == size;
+        }
+        if (!found) {
+            RT_LOGF(RT_TAG_MOD, "[mods] module %s: no code section at 0x%X (0x%X bytes) as on the disc\n", m.name,
+                    offset, size);
+            return false;
+        }
+    }
+    return true;
+}
+
 // Link (OSLink.c) for a vanilla module, with the code at its home. Returns false when the module is not one of
 // the disc's (unknown id, or modified bytes): the caller links it in place.
 bool LinkAtHome(uint32_t header, uint32_t gameBss) {
@@ -141,8 +171,20 @@ bool LinkAtHome(uint32_t header, uint32_t gameBss) {
         RT_LOGF(RT_TAG_OS, "REL module %s at 0x%08X is not the disc's (a mod): linking it in place, untranslated\n",
                 m->name, header);
         // At its retail address the disc's translated functions stay registered over the mod's code (Project+Ex
-        // ships its own sora_menu_sel_char): calls into them must run the mod's bytes.
-        if (m->resident && header == m->image) GuestCodePatch::InterpretReplacedModule(m->image, m->image + m->fixSize, m->name);
+        // ships its own sora_menu_sel_char): calls into them must run the mod's bytes. When the mod's module has the
+        // disc's layout at the disc's addresses (REX patches sora_melee as it loads), its linked code is the disc's
+        // pre-linked image but for the patches: LinkModule compares the two after the link, and only the functions
+        // that differ run in the interpreter.
+        if (m->resident && header == m->image) {
+            if (gameBss == m->bss && SameLayout(index, header)) {
+                g_comparePending = header;
+            } else {
+                if (gameBss != m->bss) {
+                    RT_LOGF(RT_TAG_MOD, "[mods] module %s: bss at 0x%08X, the disc's at 0x%08X\n", m->name, gameBss, m->bss);
+                }
+                GuestCodePatch::InterpretReplacedModule(m->image, m->image + m->fixSize, m->name);
+            }
+        }
         return false;
     }
 
@@ -272,6 +314,34 @@ void LinkModule(CpuContext* ctx, bool fixed) {
     if (ctx->gpr[3]) {
         FixKnownModBugs(header);
         RedirectHome(header);
+    }
+    if (g_comparePending == header) {
+        g_comparePending = 0;
+        size_t index = 0;
+        const BrawlModule* m = FindModule(Memory::Read32(header), &index);
+        if (m != nullptr && ctx->gpr[3]) {
+            const uint32_t sections = Memory::Read32(header + 0x10u);  // absolute after Link
+            for (const auto& [offset, size] : HomeCodeSections(index)) {
+                const uint32_t start = m->image + offset;
+                bool linkedThere = false;
+                for (uint32_t i = 1; i < Memory::Read32(header + 0x0Cu) && !linkedThere; ++i) {
+                    linkedThere = (Memory::Read32(sections + i * 8u) & ~1u) == start;
+                }
+                if (!linkedThere) {
+                    GuestCodePatch::InterpretReplacedModule(m->image, m->image + m->fixSize, m->name);
+                    return;
+                }
+            }
+            for (const auto& [offset, size] : HomeCodeSections(index)) {
+                GuestCodePatch::Protect(m->image + offset, m->image + offset + size, m->name);
+                GuestCodePatch::ResetPristineTo(m->image + offset, m->image + offset + size,
+                                                g_pristine[index].data() + offset);
+            }
+            RT_LOGF(RT_TAG_MOD, "[mods] module %s changed by a mod before its link: compared with the disc's, only the "
+                    "functions it changed run in the interpreter\n", m->name);
+        } else if (m != nullptr) {
+            GuestCodePatch::InterpretReplacedModule(m->image, m->image + m->fixSize, m->name);
+        }
     }
 }
 

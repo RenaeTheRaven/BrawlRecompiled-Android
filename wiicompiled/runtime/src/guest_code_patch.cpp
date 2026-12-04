@@ -21,6 +21,9 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 
 // Generated with the translation (guest_code_guard table): every translated function's start, ascending, and its
 // "patched" byte.
@@ -39,6 +42,20 @@ std::atomic<bool> g_anyDirty{false};                                            
 std::mutex g_mutex;
 std::vector<std::pair<uint32_t, uint32_t>> g_ranges;                              // guarded code, [start, end)
 std::unordered_map<uint32_t, std::unique_ptr<std::array<uint8_t, kPage>>> g_pristine;  // by page address
+// Each page's bytes as SyncPages last compared them: a page that has not changed since (an edge page whose data a
+// mod's code keeps writing is compared after every patched call, hundreds of times a frame in REX) needs nothing new.
+// Dropped with the pristine copy and when patched flags are cleared, so the next Sync looks at the page again.
+std::unordered_map<uint32_t, std::unique_ptr<std::array<uint8_t, kPage>>> g_synced;
+// Guarded pages a mod writes again and again with what they already hold (REX's code handler rewrites its hooks in
+// sora_melee many times a frame): each store would trap, and the page be compared and guarded again, and loading
+// crawls. A page written in more than kHotPageWrites syncs between two frames stays open: no trap, compared once a
+// frame by SyncFrame, so a real change there is found a frame late at most. Only in ResetPristineTo's modules;
+// cleared with the pristine copy (a relink).
+constexpr uint32_t kHotPageWrites = 16;
+std::unordered_map<uint32_t, uint32_t> g_pageChanges;
+std::vector<std::pair<uint32_t, uint32_t>> g_reusedRanges;  // ResetPristineTo's modules: only their pages go hot
+std::unordered_set<uint32_t> g_openPages;
+std::atomic<bool> g_anyOpen{false};  // g_openPages is not empty
 std::unordered_set<uint32_t> g_dirty;                                              // page addresses written since Sync
 std::unordered_map<uint32_t, uint32_t> g_sites;  // every word a mod patched, and what it wrote there (guest order)
 std::unordered_set<uint32_t> g_reported;                                           // functions logged as patched
@@ -98,6 +115,9 @@ void SnapshotLocked(uint32_t start, uint32_t end) {
     for (uint32_t page = start & ~(kPage - 1); page < end; page += kPage) {
         auto& slot = g_pristine[page];
         if (!slot) slot = std::make_unique<std::array<uint8_t, kPage>>();
+        g_synced.erase(page);
+        g_pageChanges.erase(page);
+        g_openPages.erase(page);
         if (Memory::Contains(page, kPage)) std::memcpy(slot->data(), Memory::GetPointer(page, kPage), kPage);
     }
 }
@@ -127,6 +147,11 @@ uint32_t InterpretRangeLocked(uint32_t start, uint32_t end) {
 
 void InterpretFromEnvironment() {
     const char* text = std::getenv("BRAWL_INTERPRET");
+#if defined(__ANDROID__)
+    // Android apps get no environment of their own: `setprop debug.brawl.interpret <start>-<end>` before starting.
+    static char property[PROP_VALUE_MAX] = {};
+    if (text == nullptr && __system_property_get("debug.brawl.interpret", property) > 0) text = property;
+#endif
     if (text == nullptr) return;
     char* dash = nullptr;
     const uint32_t start = static_cast<uint32_t>(std::strtoul(text, &dash, 16));
@@ -142,6 +167,43 @@ void InterpretReplacedModule(uint32_t start, uint32_t end, const char* name) {
     const uint32_t count = InterpretRangeLocked(start, end);
     RT_LOGF(RT_TAG_MOD, "[mods] module %s replaced by a mod at 0x%08X-0x%08X: its %u translated function(s) now run "
             "the mod's code in the interpreter\n", name, start, end, count);
+}
+
+namespace {
+void SyncPages(bool frame);
+}  // namespace
+
+// ResetPristine with the disc's bytes for [start, end) as the pristine copy instead of what memory holds: for a
+// module a mod changed before it was linked (REX patches sora_melee as it loads), so that only the functions whose
+// code differs from the disc's (and their inlining callers) run in the interpreter, not the whole module. Memory
+// keeps the mod's code; the next Sync, run here, finds every changed word.
+void ResetPristineTo(uint32_t start, uint32_t end, const uint8_t* disc) {
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        SnapshotLocked(start, end);
+        for (uint32_t page = start & ~(kPage - 1); page < end; page += kPage) {
+            const uint32_t from = std::max(start, page), to = std::min(end, page + kPage);
+            std::memcpy(g_pristine[page]->data() + (from - page), disc + (from - start), to - from);
+            g_dirty.insert(page);
+        }
+        g_anyDirty.store(true, std::memory_order_release);
+        if (std::find(g_reusedRanges.begin(), g_reusedRanges.end(), std::make_pair(start, end)) == g_reusedRanges.end()) {
+            g_reusedRanges.emplace_back(start, end);
+        }
+        for (int64_t index = FunctionIndex(start); index >= 0 && index < static_cast<int64_t>(g_mkwGuardedFunctionCount); ++index) {
+            const uint32_t function = g_mkwGuardedFunctionStarts[index];
+            if (function >= end) break;
+            if (function >= start) {
+                g_mkwGuestCodePatched[index] = 0;
+                g_reported.erase(function);
+            }
+        }
+        for (const uint32_t index : g_forced) {
+            const uint32_t function = g_mkwGuardedFunctionStarts[index];
+            if (function >= start && function < end) g_mkwGuestCodePatched[index] = 1;
+        }
+    }
+    SyncPages(false);
 }
 
 void Protect(uint32_t start, uint32_t end, const char* name) {
@@ -167,16 +229,30 @@ bool NoteWrite(uint32_t address) {
 
 namespace {
 
+void OpenHotPageLocked(uint32_t page) {
+    if (!g_openPages.insert(page).second) return;
+    g_anyOpen.store(true, std::memory_order_release);
+    if (g_openPages.size() == 1 || g_openPages.size() % 64 == 0) {
+        RT_LOGF(RT_TAG_MOD, "[mods] %zu code page(s) rewritten again and again by a mod: left open, compared once a "
+                "frame (latest 0x%08X)\n", g_openPages.size(), page);
+    }
+}
+
 // An edge page's data stores would trap again after every Sync (and Sync follows every patched call): it stays open,
 // compared at each Sync, until the frame's SyncFrame guards it again.
 void SyncPages(bool frame) {
-    if (!g_anyDirty.load(std::memory_order_acquire)) return;
+    if (!g_anyDirty.load(std::memory_order_acquire) && !(frame && g_anyOpen.load(std::memory_order_acquire))) return;
     std::vector<uint32_t> pages;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_dirty.empty()) return;
+        if (g_dirty.empty() && !(frame && !g_openPages.empty())) return;
         pages.assign(g_dirty.begin(), g_dirty.end());
         g_dirty.clear();
+        if (frame) {
+            for (const uint32_t page : g_openPages) {
+                if (std::find(pages.begin(), pages.end(), page) == pages.end()) pages.push_back(page);
+            }
+        }
         for (const uint32_t page : pages) {
             if (!frame && IsEdgePageLocked(page)) g_dirty.insert(page);
         }
@@ -186,6 +262,16 @@ void SyncPages(bool frame) {
             if (found == g_pristine.end() || !Memory::Contains(page, kPage)) continue;
             const uint8_t* now = Memory::GetPointer(page, kPage);
             const uint8_t* was = found->second->data();
+            const bool reusable = std::any_of(g_reusedRanges.begin(), g_reusedRanges.end(), [&](const auto& r) {
+                return page >= (r.first & ~(kPage - 1)) && page < r.second;
+            });
+            if (reusable && g_openPages.count(page) == 0 && ++g_pageChanges[page] > kHotPageWrites) {
+                OpenHotPageLocked(page);
+            }
+            auto& synced = g_synced[page];
+            if (synced && std::memcmp(now, synced->data(), kPage) == 0) continue;
+            if (!synced) synced = std::make_unique<std::array<uint8_t, kPage>>();
+            std::memcpy(synced->data(), now, kPage);
             for (uint32_t offset = 0; offset < kPage; offset += 4) {
                 if (std::memcmp(now + offset, was + offset, 4) == 0) continue;
                 const uint32_t address = page + offset;
@@ -215,6 +301,8 @@ void SyncPages(bool frame) {
             pages.erase(std::remove_if(pages.begin(), pages.end(), [](uint32_t page) { return IsEdgePageLocked(page); }),
                         pages.end());
         }
+        pages.erase(std::remove_if(pages.begin(), pages.end(), [](uint32_t page) { return g_openPages.count(page) != 0; }),
+                    pages.end());
     }
     for (const uint32_t page : pages) GuestFlat::ReprotectExecutablePage(page);
 }
@@ -223,7 +311,11 @@ void SyncPages(bool frame) {
 
 void Sync() { SyncPages(false); }
 
-void SyncFrame() { SyncPages(true); }
+void SyncFrame() {
+    SyncPages(true);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_pageChanges.clear();
+}
 
 void ResetPristine(uint32_t start, uint32_t end) {
     {
@@ -304,6 +396,7 @@ void RedirectModule(uint32_t homeStart, uint32_t homeEnd, uint32_t target, const
 
 void ClearRedirect(uint32_t homeStart) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_synced.clear();  // patched flags go back to 0 below: the next Sync finds the mod's words again
     for (Redirect& r : g_redirects) {
         if (r.start.load(std::memory_order_relaxed) != homeStart) continue;
         const uint32_t end = r.end.load(std::memory_order_relaxed);
