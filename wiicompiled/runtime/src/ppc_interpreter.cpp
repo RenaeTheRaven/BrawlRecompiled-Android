@@ -57,7 +57,8 @@ struct LookupEntry {
     uint32_t address;  // 1 (no code address is odd): empty
     const TranslatedFunctionInfo* info;
 };
-constexpr uint32_t kLookupEntries = 1u << 14;
+constexpr uint32_t kLookupShift = 20;                    // 4096 entries, 64 KB: the table stays in the CPU's cache
+constexpr uint32_t kLookupEntries = 1u << (32 - kLookupShift);  // (16384 entries cost 2.4% of a REX match in misses)
 constexpr uint32_t kSeenEntries = 1u << 14;
 
 // The interpreter's per-thread state, in one block: the game is a shared library, so each thread_local is a TLS
@@ -326,7 +327,7 @@ const TranslatedFunctionInfo* TranslatedAt(Frame& f, uint32_t target) {
         table = new LookupEntry[kLookupEntries];
         for (uint32_t i = 0; i < kLookupEntries; ++i) table[i] = {1u, nullptr};
     }
-    LookupEntry& e = table[((target >> 2) * 2654435761u) >> 18];
+    LookupEntry& e = table[((target >> 2) * 2654435761u) >> kLookupShift];
     if (e.address != target) e = {target, TranslatedFunctionRegistry::FindByAddressPtr(target)};
     return e.info;
 }

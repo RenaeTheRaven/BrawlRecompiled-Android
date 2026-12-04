@@ -261,9 +261,12 @@ function(mkw_configure_product target)
         # The same object-library gap as above: the product link needs the libraries the runtime
         # objects call into. SDL's Android activity loads the product as libmain.so and runs its
         # exported SDL_main (runtime/src/main.cpp). 16 KiB pages keep it loadable on Android 15+
-        # devices that use them.
+        # devices that use them. -Bsymbolic-functions binds the library's calls to its own functions directly: the
+        # game's ~51000 exported functions otherwise each went through a PLT stub (2.4% of a REX match's game thread
+        # on an AYN Thor). A link option only: the on-device builder relinks, its compile stamp is unchanged.
         target_link_libraries(${target} PRIVATE android log ${CMAKE_DL_LIBS})
-        target_link_options(${target} PRIVATE "LINKER:-z,max-page-size=16384" "LINKER:--no-undefined")
+        target_link_options(${target} PRIVATE "LINKER:-z,max-page-size=16384" "LINKER:--no-undefined"
+                            "LINKER:-Bsymbolic-functions")
         set_target_properties(${target} PROPERTIES OUTPUT_NAME main)
     endif()
     if(MKW_PLATFORM_WINDOWS)

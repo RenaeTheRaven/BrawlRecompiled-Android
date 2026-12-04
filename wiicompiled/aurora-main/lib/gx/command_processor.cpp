@@ -52,6 +52,11 @@ uint32_t g_arrayUploadEpoch = 1;
 
 namespace aurora::gx::fifo {
 bool g_replayingDisplayList = false;
+// Whether the game has turned coplanar mode (zfreeze) on yet. Until it does, no draw needs a reference plane, and
+// working one out for every draw (three vertices decoded and transformed) cost ~9% of Brawl's game thread on an AYN
+// Thor, where Brawl never uses it in a match. The first frozen draw after that may lack a plane (it then keeps its own
+// depth, as before any reference exists); every later one has it.
+static bool g_zFreezeUsed = false;
 static Module Log("aurora::gx::fifo");
 
 using IndexBuffer = std::vector<u16>;
@@ -897,6 +902,7 @@ static void handle_bp(u32 value, bool bigEndian) {
     if (!g_replayingDisplayList || !keepDlZFreeze) g_gxState.zFreeze = !noZFreeze && bp_get(value, 1, 19) != 0;
     else  // keep the cached register honest so the game's own coplanar-off write is not deduplicated away
       g_gxState.bpRegCache[0x00] = (g_gxState.bpRegCache[0x00] & ~(1u << 19)) | (u32(g_gxState.zFreeze) << 19);
+    if (g_gxState.zFreeze) g_zFreezeUsed = true;
     u32 hwCull = bp_get(value, 2, 14);
     { static int n = 0; if (g_spmDrawDump && n++ < 400) Log.warn("[spmgen] genmode {:#08x} hwcull {} texgens {} tev {}", value & 0xFFFFFF, hwCull, bp_get(value, 4, 0), bp_get(value, 4, 10) + 1); }
     // Swap front/back to match GX convention
@@ -2838,7 +2844,7 @@ bool submit_raw_draw(GXPrimitive prim, GXVtxFmt fmt, const uint8_t* vertices, ui
   spm_dump_draw("raw", static_cast<u8>(prim | fmt), fmt, vtxCount, vtxSize, vertices, false);
   spm_bbox_accumulate(fmt, vertices, vtxCount, vtxSize, true);
   if (!has_complete_primitive(prim, vtxCount)) return true;
-  if (!g_gxState.zFreeze) update_zfreeze_reference(prim, fmt, vertices, vtxCount, vtxSize, true);
+  if (!g_gxState.zFreeze && g_zFreezeUsed) update_zfreeze_reference(prim, fmt, vertices, vtxCount, vtxSize, true);
 
   // This entry point bypasses process(), so it owns the renderer lock itself.
   std::unique_lock gpuLock(aurora::renderer_gpu_mutex());
@@ -2894,7 +2900,7 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
     pos += totalVtxBytes;
     return true;
   }
-  if (!g_gxState.zFreeze) update_zfreeze_reference(prim, fmt, data + pos, vtxCount, vtxSize, bigEndian);
+  if (!g_gxState.zFreeze && g_zFreezeUsed) update_zfreeze_reference(prim, fmt, data + pos, vtxCount, vtxSize, bigEndian);
   // SPM: with the view widened past 16:9, a quad covering the game's whole 16:9 view (backdrop colour,
   // sky, fade curtains) is drawn unwidened so it covers the whole screen instead of leaving the
   // margins black; the camera widening still applies to everything else.
