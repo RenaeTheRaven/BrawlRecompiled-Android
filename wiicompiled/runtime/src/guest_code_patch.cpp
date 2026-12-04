@@ -428,7 +428,41 @@ void ClearRedirect(uint32_t homeStart) {
     }
 }
 
+// Native stand-ins for unpatched game functions (a hot DSP loop the translation runs slowly). The function's guard
+// flag sends it here; the stand-in checks the guest code is still the game's and returns false to have the
+// interpreter run it instead (a mod changed it, or its state looks wrong).
+namespace {
+struct NativeStandIn {
+    uint32_t address;
+    bool (*run)(CpuContext*);
+};
+std::array<NativeStandIn, 4> g_standIns{};
+std::atomic<uint32_t> g_standInCount{0};
+} // namespace
+
+void RegisterNativeStandIn(uint32_t address, bool (*run)(CpuContext*)) {
+    const int64_t index = FunctionIndex(address);
+    const uint32_t n = g_standInCount.load(std::memory_order_relaxed);
+    if (index < 0 || g_mkwGuardedFunctionStarts[index] != address || n >= g_standIns.size()) return;
+    g_standIns[n] = {address, run};
+    g_standInCount.store(n + 1, std::memory_order_release);
+    g_mkwGuestCodePatched[index] = 1;
+}
+
+} // namespace GuestCodePatch
+bool AXFXReverbHiExpCallback_Native(CpuContext* ctx);  // hle/audio/ax_effects.cpp
+namespace GuestCodePatch {
+namespace {
+const bool g_reverbStandIn = [] {
+    RegisterNativeStandIn(0x80202A58u, &AXFXReverbHiExpCallback_Native);
+    return true;
+}();
+} // namespace
+
 void RunPatched(uint32_t address, CpuContext* ctx) {
+    for (uint32_t i = 0, n = g_standInCount.load(std::memory_order_acquire); i < n; ++i) {
+        if (g_standIns[i].address == address && g_standIns[i].run(ctx)) return;
+    }
     for (const Redirect& r : g_redirects) {
         const uint32_t start = r.start.load(std::memory_order_acquire);
         if (start != 0 && address >= start && address < r.end.load(std::memory_order_relaxed)) {
