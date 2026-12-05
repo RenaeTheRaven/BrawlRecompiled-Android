@@ -139,7 +139,7 @@ final class SettingsMenu {
         final float[] scales = AppSettings.RESOLUTION_SCALES;
         final String[] labels = new String[scales.length];
         final float aspect = renderAspect();
-        int selected = 3;
+        int selected = 0;
         for (int i = 0; i < scales.length; ++i) {
             if (scales[i] <= 0f) {
                 final DisplayMetrics m = activity.getResources().getDisplayMetrics();
