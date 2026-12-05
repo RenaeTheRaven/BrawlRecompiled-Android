@@ -27,6 +27,12 @@ issue and it will be.
 - Mods: Settings > Mods picks Auto, Vanilla Brawl or one SD card build (REX, Project+, Project+Ex, Brawl Minus,
   Legacy XP); copy a build's Wii SD folder (e.g. `rex_`) into `Android/data/local.brawlrecompiled/files/SD`
 - Single-screen devices (AYN Odin, Retroid Pocket, phones) just run the game
+- Speed work for handhelds: graphics commands are decoded on their own thread, the hot threads stay off the slow
+  CPU cores, big stage display lists are cached, and REX's patched fighter module runs natively instead of
+  interpreted. On the AYN Thor a 4-fighter REX match on Kalos League holds 60 fps. Switches for comparing (`adb shell
+  setprop <name> <value>`, all live): `debug.brawl.gxthread 0` decodes graphics on the game thread again,
+  `debug.brawl.affinity 0|1|2` (any core / off the slow cores, the default / game thread on the fastest core),
+  `debug.brawl.dlcache 0` the old display-list cache
 
 ### Building the APK (Windows or Linux PC)
 
@@ -90,7 +96,7 @@ own fighters keep theirs.
 The device keeps the game's compiled code after a build. When an update only changes the app or its runtime, the
 launcher shows **Update the Game**, which links the game again in a few seconds. An update that changes how the game
 is translated or compiled asks for a full build again. (Coming from builder 0.5.3, which didn't keep the compiled
-code, the first update needs one full build.)
+code, the first update needs one full build.) Builder 0.5.4 to 0.5.5 is a relink only.
 
 ### Licenses
 
