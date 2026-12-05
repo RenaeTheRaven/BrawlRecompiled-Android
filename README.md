@@ -33,6 +33,8 @@ issue and it will be.
   setprop <name> <value>`, all live): `debug.brawl.gxthread 0` decodes graphics on the game thread again,
   `debug.brawl.affinity 0|1|2` (any core / off the slow cores, the default / game thread on the fastest core),
   `debug.brawl.dlcache 0` the old display-list cache
+- Renders at the screen's resolution by default, up to 1080p (a 4-fighter REX match on Kalos League holds 60 fps at
+  1080p on the AYN Thor). Faster devices can pick Match screen (full) or a fixed scale up to 4x in Settings > Display
 
 ### Building the APK (Windows or Linux PC)
 
@@ -96,7 +98,7 @@ own fighters keep theirs.
 The device keeps the game's compiled code after a build. When an update only changes the app or its runtime, the
 launcher shows **Update the Game**, which links the game again in a few seconds. An update that changes how the game
 is translated or compiled asks for a full build again. (Coming from builder 0.5.3, which didn't keep the compiled
-code, the first update needs one full build.) Builder 0.5.4 to 0.5.5 is a relink only.
+code, the first update needs one full build.) Builder 0.5.4 to 0.5.6 is a relink only.
 
 ### Licenses
 
