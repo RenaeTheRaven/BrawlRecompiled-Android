@@ -28,6 +28,10 @@ public final class GameActivity extends SDLActivity
 
     /** Player 1's on-screen remote and motion (runtime/src/android/android_bridge.cpp). */
     static native void nativeSetTouchState(int buttons, boolean shake, float tilt);
+    /** The on-screen GameCube controller for port 1 (dolphin/pad.h bits, sticks -100..100, up positive). */
+    static native void nativeSetTouchPad(boolean shown, int buttons, int stickX, int stickY, int cStickX, int cStickY);
+    /** Whether the game's settings window is up (it takes the screen's touches). */
+    static native boolean nativeOverlayOpen();
     static native int[] nativeMatchHud();
 
     /** The Display menu: aspect, render scale (480 lines per 1x), FPS counter (DisplaySettings). */
@@ -56,8 +60,16 @@ public final class GameActivity extends SDLActivity
     private TouchControlsView touch;
     private MotionInput motion;
     private boolean nativeReady;
-    private int touchButtons;
-    private boolean touchShake, motionShake;
+    private boolean motionShake;
+    private int padButtons, padStickX, padStickY, padCStickX, padCStickY;
+    private boolean overlayOpen;
+    private android.hardware.input.InputManager inputManager;
+    private final android.hardware.input.InputManager.InputDeviceListener gamepadListener =
+            new android.hardware.input.InputManager.InputDeviceListener() {
+                @Override public void onInputDeviceAdded(int id) { updateTouchVisibility(); }
+                @Override public void onInputDeviceRemoved(int id) { updateTouchVisibility(); }
+                @Override public void onInputDeviceChanged(int id) { updateTouchVisibility(); }
+            };
     private float motionTilt;
 
     @Override
@@ -91,12 +103,15 @@ public final class GameActivity extends SDLActivity
         }
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // The on-screen GameCube controller (player 1), over the game. Shown while no gamepad is connected unless
+        // the Controls setting says otherwise; hidden, it takes no touches.
         touch = new TouchControlsView(this);
         touch.setListener(this);
+        addContentView(touch, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        inputManager = getSystemService(android.hardware.input.InputManager.class);
+        if (inputManager != null) inputManager.registerInputDeviceListener(gamepadListener, focusHandler);
         applyControlSettings();
-        // Brawl: no on-screen Wii Remote. Gamepads are GameCube controllers on this port and the virtual remote is off
-        // (VirtualRemote::Present), so the overlay's buttons did nothing and only covered the screen. The view still
-        // exists (menu mode, release) but is never attached.
         motion = new MotionInput(this, this);
     }
 
@@ -159,6 +174,18 @@ public final class GameActivity extends SDLActivity
                     Log.e(TAG, "match HUD bridge missing from libmain.so", e);
                     companion.dismiss();
                     companion = null;
+                }
+            }
+            if (nativeReady) {
+                boolean open = false;
+                try {
+                    open = nativeOverlayOpen();
+                } catch (UnsatisfiedLinkError e) {
+                    // an older libmain.so: the controls simply stay up
+                }
+                if (open != overlayOpen) {
+                    overlayOpen = open;
+                    updateTouchVisibility();
                 }
             }
             if (nativeReady && nativeTapScreen()) {
@@ -376,6 +403,7 @@ public final class GameActivity extends SDLActivity
             multicastLock.release();
         }
         focusHandler.removeCallbacks(followDisplays);
+        if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);
         final android.hardware.display.DisplayManager displays =
                 getSystemService(android.hardware.display.DisplayManager.class);
         if (displays != null) displays.unregisterDisplayListener(displayListener);
@@ -389,10 +417,44 @@ public final class GameActivity extends SDLActivity
     // --- input ---------------------------------------------------------------------------------
 
     @Override
-    public void onTouchInput(int buttons, boolean shake) {
-        touchButtons = buttons;
-        touchShake = shake;
-        pushInput();
+    public void onPadInput(int buttons, int stickX, int stickY, int cStickX, int cStickY) {
+        padButtons = buttons;
+        padStickX = stickX;
+        padStickY = stickY;
+        padCStickX = cStickX;
+        padCStickY = cStickY;
+        pushPad();
+    }
+
+    private void pushPad() {
+        if (!nativeReady) return;
+        try {
+            nativeSetTouchPad(touch.controlsVisible(), padButtons, padStickX, padStickY, padCStickX, padCStickY);
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "touch controller bridge missing from libmain.so", e);
+        }
+    }
+
+    /** A real gamepad (not a keyboard, not a virtual device) is connected: the Thor's own controls count. */
+    private boolean gamepadConnected() {
+        for (int id : android.view.InputDevice.getDeviceIds()) {
+            final android.view.InputDevice d = android.view.InputDevice.getDevice(id);
+            if (d == null || d.isVirtual()) continue;
+            final int sources = d.getSources();
+            if ((sources & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
+                    || (sources & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void updateTouchVisibility() {
+        if (touch == null) return;
+        final int mode = settings.touchMode();
+        final boolean wanted = mode == AppSettings.TOUCH_ON || (mode == AppSettings.TOUCH_AUTO && !gamepadConnected());
+        touch.setControlsVisible(wanted && !overlayOpen);
+        pushPad();
     }
 
     @Override
@@ -405,7 +467,7 @@ public final class GameActivity extends SDLActivity
     private void pushInput() {
         if (!nativeReady) return;
         try {
-            nativeSetTouchState(touchButtons, touchShake || motionShake, motionTilt);
+            nativeSetTouchState(0, motionShake, motionTilt);
         } catch (UnsatisfiedLinkError e) {
             nativeReady = false;
             Log.e(TAG, "touch input bridge missing from libmain.so", e);
@@ -413,9 +475,9 @@ public final class GameActivity extends SDLActivity
     }
 
     private void applyControlSettings() {
-        touch.setControlsVisible(settings.touchControls());
         touch.setOpacity(settings.touchOpacity());
         touch.setHaptics(settings.haptics());
+        updateTouchVisibility();
     }
 
     private void hideSystemBars() {

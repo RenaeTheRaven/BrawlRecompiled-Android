@@ -15,6 +15,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "netplay_session.h"
 #include "netplay_ui.h"
 #include "settings_overlay.h"
+#include "touch_pad.h"
 #include "online_menu.h"
 #include "graphics_info.h"
 #include "hle/gecko.h"
@@ -1714,7 +1715,7 @@ std::string StartButtonName() {
     return name;
 }
 
-// The title card lifts on the start button (any gamepad's bottom face button or Start), Enter or Space, or a click,
+// The title card lifts on the start button (any gamepad's bottom face button or Start, the on-screen A or Start), Enter or Space, or a click,
 // once it has been up for a moment so the credits are seen. Wii Remotes lift it from frame_input.cpp.
 void UpdateStartupPress() {
     static int shownFrames = 0;
@@ -1734,6 +1735,8 @@ void UpdateStartupPress() {
     pressed = pressed || (SDL_GetKeyboardFocus() != nullptr && keys != nullptr &&
                           (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_KP_ENTER]));
     pressed = pressed || (SDL_GetMouseFocus() != nullptr && (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0);
+    // The on-screen controller's A or Start (Android phones without a gamepad).
+    pressed = pressed || (TouchPad::HeldButtons() & (PAD_BUTTON_A | PAD_BUTTON_START)) != 0;
     if (pressed) NotifyStrapInputAccepted();
 }
 

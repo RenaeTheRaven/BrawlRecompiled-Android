@@ -6,6 +6,8 @@
 #include "runtime_config.h"
 #include "settings_overlay.h"
 #include "virtual_remote.h"
+#include "touch_pad.h"
+#include "input_bindings.h"
 #include "memory.h"
 
 #include "netplay/net_socket.h"
@@ -55,6 +57,22 @@ JNIEXPORT void JNICALL Java_com_wither_nsmbw_GameActivity_nativeSetTouchState(
     JNIEnv*, jclass, jint buttons, jboolean shake, jfloat tilt)
 {
     VirtualRemote::SetTouchState(static_cast<uint32_t>(buttons), shake == JNI_TRUE, tilt);
+}
+
+// GameActivity.nativeSetTouchPad: the on-screen GameCube controller for port 1 (PAD_* button bits, sticks
+// -100..100 with up positive). shown keeps the port connected while the overlay is up. UI thread, on every change.
+JNIEXPORT void JNICALL Java_com_wither_nsmbw_GameActivity_nativeSetTouchPad(
+    JNIEnv*, jclass, jboolean shown, jint buttons, jint stickX, jint stickY, jint cStickX, jint cStickY)
+{
+    const auto axis = [](jint v) { return static_cast<int8_t>(v < -100 ? -100 : v > 100 ? 100 : v); };
+    TouchPad::Set(shown == JNI_TRUE, static_cast<uint16_t>(buttons), axis(stickX), axis(stickY), axis(cStickX),
+                  axis(cStickY));
+}
+
+// GameActivity.nativeOverlayOpen: the game's settings window is up and takes the screen's touches.
+JNIEXPORT jboolean JNICALL Java_com_wither_nsmbw_GameActivity_nativeOverlayOpen(JNIEnv*, jclass)
+{
+    return InputBindings::InputBlocked() ? JNI_TRUE : JNI_FALSE;
 }
 
 // GameActivity.nativeApplyDisplaySettings: the Display menu. The aspect (0 original 4:3, 1 16:9,

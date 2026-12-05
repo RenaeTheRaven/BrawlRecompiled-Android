@@ -169,6 +169,8 @@ final class SettingsMenu {
 
     private void showControlsMenu() {
         final String[] items = {
+            "Touch controls: " + AppSettings.touchModeLabel(settings.touchMode()),
+            "Touch controls opacity: " + Math.round(settings.touchOpacity() * 100) + "%",
             "Tilt (turn the phone): " + (settings.motionTilt() ? "On" : "Off"),
             "Shake (jolt the phone): " + (settings.motionShake() ? "On" : "Off"),
             "Vibration: " + (settings.haptics() ? "On" : "Off"),
@@ -177,8 +179,15 @@ final class SettingsMenu {
                 .setTitle("Controls")
                 .setItems(items, (dialog, which) -> {
                     switch (which) {
-                        case 0: settings.setMotionTilt(!settings.motionTilt()); break;
-                        case 1: settings.setMotionShake(!settings.motionShake()); break;
+                        case 0: settings.setTouchMode((settings.touchMode() + 1) % 3); break;
+                        case 1: {
+                            // 40, 60, 80, 100%
+                            final float next = settings.touchOpacity() + 0.2f;
+                            settings.setTouchOpacity(next > 1.01f ? 0.4f : next);
+                            break;
+                        }
+                        case 2: settings.setMotionTilt(!settings.motionTilt()); break;
+                        case 3: settings.setMotionShake(!settings.motionShake()); break;
                         default: settings.setHaptics(!settings.haptics()); break;
                     }
                     showControlsMenu();

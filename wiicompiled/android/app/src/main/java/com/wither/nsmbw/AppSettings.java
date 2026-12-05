@@ -43,8 +43,14 @@ final class AppSettings {
     boolean frameGraph() { return prefs.getBoolean("frame_graph", false); }
     void setFrameGraph(boolean on) { prefs.edit().putBoolean("frame_graph", on).commit(); }
 
-    boolean touchControls() { return prefs.getBoolean("touch_controls", true); }
-    void setTouchControls(boolean on) { prefs.edit().putBoolean("touch_controls", on).commit(); }
+    /** The on-screen GameCube controller: Auto shows it while no gamepad is connected (the Thor's own controls
+     * count), On always, Off never. */
+    static final int TOUCH_AUTO = 0, TOUCH_ON = 1, TOUCH_OFF = 2;
+    int touchMode() { return prefs.getInt("touch_mode", TOUCH_AUTO); }
+    void setTouchMode(int mode) { prefs.edit().putInt("touch_mode", mode).commit(); }
+    static String touchModeLabel(int mode) {
+        return mode == TOUCH_ON ? "On" : mode == TOUCH_OFF ? "Off" : "Auto (when no controller)";
+    }
 
     float touchOpacity() { return prefs.getFloat("touch_opacity", 0.6f); }
     void setTouchOpacity(float opacity) { prefs.edit().putFloat("touch_opacity", opacity).commit(); }

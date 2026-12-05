@@ -5,6 +5,7 @@
 #include "wii_remote_input.h"
 #include "frame_input.h"
 #include "runtime_config.h"
+#include "touch_pad.h"
 
 #include <algorithm>
 #include <atomic>
@@ -23,6 +24,34 @@
 namespace {
 
 std::atomic<bool> g_rumbleEnabled{true};
+
+// TouchPad::Set, packed so the poll reads one consistent state: bit 48 shown, 32..47 buttons, then the
+// stick, the C-stick (x, y bytes).
+std::atomic<uint64_t> g_touchPad{0};
+
+// The on-screen controller over port 1: its buttons add to the port's, and a stick it moves wins.
+void MergeTouchPad(PADStatus& s) {
+    const uint64_t packed = g_touchPad.load(std::memory_order_relaxed);
+    if ((packed >> 48 & 1) == 0 || InputBindings::InputBlocked()) return;
+    const auto byte = [&](int shift) { return static_cast<int8_t>(packed >> shift & 0xFF); };
+    if (s.err != PAD_ERR_NONE) {
+        s = {};
+        s.err = PAD_ERR_NONE;
+    }
+    const uint16_t buttons = static_cast<uint16_t>(packed >> 32);
+    s.button |= buttons;
+    if (byte(24) != 0 || byte(16) != 0) {
+        s.stickX = byte(24);
+        s.stickY = byte(16);
+    }
+    if (byte(8) != 0 || byte(0) != 0) {
+        s.substickX = byte(8);
+        s.substickY = byte(0);
+    }
+    // L and R are clicks here: report the full pull a real trigger makes when it clicks.
+    if (buttons & PAD_TRIGGER_L) s.triggerLeft = 255;
+    if (buttons & PAD_TRIGGER_R) s.triggerRight = 255;
+}
 
 bool NativeButtonHeld(SDL_Gamepad* gamepad, uint32_t nativeButton) {
     if (gamepad == nullptr || nativeButton == PAD_NATIVE_BUTTON_INVALID ||
@@ -152,6 +181,21 @@ void ApplyKeyboardConfig() {
 
 } // namespace
 
+void TouchPad::Set(bool shown, uint16_t buttons, int8_t stickX, int8_t stickY, int8_t cStickX,
+                   int8_t cStickY) noexcept
+{
+    const auto b = [](int8_t v) { return static_cast<uint64_t>(static_cast<uint8_t>(v)); };
+    g_touchPad.store((shown ? 1ull : 0ull) << 48 | static_cast<uint64_t>(buttons) << 32 | b(stickX) << 24 |
+                         b(stickY) << 16 | b(cStickX) << 8 | b(cStickY),
+                     std::memory_order_relaxed);
+}
+
+uint16_t TouchPad::HeldButtons() noexcept
+{
+    const uint64_t packed = g_touchPad.load(std::memory_order_relaxed);
+    return (packed >> 48 & 1) != 0 ? static_cast<uint16_t>(packed >> 32) : 0;
+}
+
 extern "C" uint32_t PAD__Init_HLE()
 {
     const bool ok = PADInit();
@@ -175,6 +219,7 @@ static uint32_t ReadLocalPads(PADStatus* statuses)
 
     FillTriggersHeldByButtons(statuses);
     InputBindings::Apply(statuses);
+    MergeTouchPad(statuses[0]);
     // Test scripts last, and alone: a key or mouse button pressed at the PC during a scripted run must not reach
     // the game (the keyboard pad maps the mouse buttons to A and B).
     // A script's channel field drives that port (a second player's picks in a scripted match).
