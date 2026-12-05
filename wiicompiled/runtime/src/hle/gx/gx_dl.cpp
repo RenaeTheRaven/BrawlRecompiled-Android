@@ -5,9 +5,13 @@ extern "C" void aurora_spm_vtx_state(uint8_t* desc26, uint8_t* fmt8x26x3);
 #include "gx_cp_decode.h"
 #include "isa/big_endian.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <optional>
 #include <unordered_map>
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 
 // The display-list scan cache validates a cached scan against the live guest
 // bytes with a 64-bit XXH3 digest (see GxDisplayListScanCache::CanReuse).
@@ -31,7 +35,10 @@ using GxCpDecode::SameVtxAttrFmt;
 // Small display lists dominate the in-race call count. Cache them as well, but
 // cap both individual entries and aggregate copied command bytes so malformed
 // guest input cannot turn this optimization into unbounded host allocation.
-constexpr uint32_t kDlScanCacheMaxEntryBytes = 64u * 1024u;
+// Brawl's stage geometry is a few ~100 KB lists drawn every frame; at a 64 KB cap they were rescanned
+// every call (~490 KB a frame, ~5% of the game thread). The aggregate cap below still bounds memory, and
+// a list that does change costs one XXH3 pass, far less than the scan.
+constexpr uint32_t kDlScanCacheMaxEntryBytes = 1024u * 1024u;
 // SPM gn3_12 calls ~10k distinct lists per frame; at 8192 the cache cleared itself every frame.
 constexpr size_t kDlScanCacheMaxEntries = 65536;
 constexpr size_t kDlScanCacheMaxStoredBytes = 32u * 1024u * 1024u;
@@ -484,6 +491,8 @@ struct DlScanCacheRecord {
     DlScanCacheEntry result{};
     // Answer of DisplayListMayContainDraw for these bytes
     bool mayContainDraw = false;
+    // Answer of ListHasAuroraCommand for these bytes
+    bool auroraList = false;
     uint64_t contentDigest = 0;
     uint64_t writeGeneration = kDlWriteGenerationUntracked;
     std::vector<DlCpWrite> cpWrites{};
@@ -495,10 +504,66 @@ struct DlScanCacheState {
     size_t storedCommandBytes = 0;
 };
 
+// `setprop debug.brawl.dlcache 0` (BRAWL_DL_CACHE=0): the scan cache as it was before 2026-12-04 (64 KB
+// entry cap, register-only lists uncached), for A/B. Re-read every 4096 calls, so it can change in a match.
+static bool DlCacheExtended() {
+    static uint32_t calls = 0;
+    static bool extended = true;
+    if ((calls++ & 4095u) == 0) {
+        bool value = true;
+        if (const char* env = std::getenv("BRAWL_DL_CACHE")) {
+            value = env[0] != '0';
+        }
+#if defined(__ANDROID__)
+        else {
+            char prop[PROP_VALUE_MAX] = {};
+            if (__system_property_get("debug.brawl.dlcache", prop) > 0) value = prop[0] != '0';
+        }
+#endif
+        extended = value;
+    }
+    return extended;
+}
+static size_t DlScanCacheSize();
+// Scan-cache statistics (diagnostic): `setprop debug.brawl.dlstats 1` / BRAWL_DL_STATS=1 logs them every 120 frames.
+struct DlCallStats {
+    uint64_t calls = 0, spmHost = 0, noDraw = 0, noDrawCached = 0, tooBig = 0, absent = 0, changed = 0, fastHit = 0, digestHit = 0,
+             nested = 0, notStored = 0, clears = 0, ns = 0, missBytes = 0, digestBytes = 0, layoutRehash = 0;
+};
+static DlCallStats s_dlStats;
+static bool DlStatsEnabled() {
+    static const bool enabled = [] {
+        if (const char* env = std::getenv("BRAWL_DL_STATS")) return env[0] == '1';
+#if defined(__ANDROID__)
+        char value[PROP_VALUE_MAX] = {};
+        return __system_property_get("debug.brawl.dlstats", value) > 0 && value[0] == '1';
+#else
+        return false;
+#endif
+    }();
+    return enabled;
+}
+static void DlStatsTick() {
+    static int lastFrame = -1, frames = 0;
+    if (g_gxFrameCount == lastFrame) return;
+    lastFrame = g_gxFrameCount;
+    if (++frames < 120) return;
+    const double f = frames;
+    const auto& t = s_dlStats;
+    RT_LOGF(RT_TAG_GX, "[dlstats] per frame: %.3f ms, %.0f calls | spm %.1f nodraw %.0f (cached %.0f) | fast hit %.0f, digest hit %.0f | miss: absent %.1f changed %.1f "
+            "toobig %.1f nested %.1f (not stored %.1f) | miss KB %.1f, digest KB %.1f | clears %llu, layout rehash %.1f, entries %zu\n",
+            t.ns / f / 1e6, t.calls / f, t.spmHost / f, t.noDraw / f, t.noDrawCached / f, t.fastHit / f, t.digestHit / f, t.absent / f, t.changed / f, t.tooBig / f,
+            t.nested / f, t.notStored / f, t.missBytes / f / 1024.0, t.digestBytes / f / 1024.0,
+            static_cast<unsigned long long>(t.clears), t.layoutRehash / f, DlScanCacheSize());
+    s_dlStats = {};
+    frames = 0;
+}
+
 static uint64_t HashScanLayoutState() {
     if (!g_hleGxState.vtxLayoutHashDirty) {
         return g_hleGxState.vtxLayoutHash;
     }
+    ++s_dlStats.layoutRehash;
     uint64_t hash = 1469598103934665603ull;
     auto mix = [&hash](uint32_t value) {
         hash ^= static_cast<uint64_t>(value);
@@ -528,6 +593,7 @@ static DlScanCacheState& DlScanCache() {
     static thread_local DlScanCacheState s_cache;
     return s_cache;
 }
+static size_t DlScanCacheSize() { return DlScanCache().entries.size(); }
 
 static uint64_t DlContentDigest(const uint8_t* list, uint32_t nbytes) {
     return static_cast<uint64_t>(XXH3_64bits(list, static_cast<size_t>(nbytes)));
@@ -536,6 +602,8 @@ static uint64_t DlContentDigest(const uint8_t* list, uint32_t nbytes) {
 
 struct DlScanCacheProbe {
     const DlScanCacheRecord* record = nullptr;
+    bool found = false;
+    bool fastHit = false;
     uint64_t contentDigest = 0;
     bool digestValid = false;
     uint64_t writeGeneration = kDlWriteGenerationUntracked;
@@ -552,6 +620,7 @@ static DlScanCacheProbe ProbeDlScanCache(const uint8_t* list, uint32_t listAddr,
     if (it != s_cache.entries.end()) {
         auto& record = it->second;
         const auto& entry = record.result;
+        probe.found = true;
         const bool identityMatches = entry.listAddr == CanonicalizeGxMainRamAddress(listAddr) &&
                                      entry.nbytes == nbytes && entry.layoutHash == layoutHash;
         if (identityMatches && probe.writeGeneration != kDlWriteGenerationUntracked &&
@@ -561,9 +630,11 @@ static DlScanCacheProbe ProbeDlScanCache(const uint8_t* list, uint32_t listAddr,
             probe.record = &record;
             probe.contentDigest = record.contentDigest;
             probe.digestValid = true;
+            probe.fastHit = true;
         } else {
             probe.contentDigest = DlContentDigest(list, nbytes);
             probe.digestValid = true;
+            s_dlStats.digestBytes += nbytes;
             if (identityMatches &&
                 GxDisplayListScanCache::CanReuse(entry.listAddr, entry.nbytes, entry.layoutHash,
                                                  record.contentDigest, listAddr, nbytes, layoutHash,
@@ -583,7 +654,7 @@ static size_t DlScanCacheRecordBytes(const DlScanCacheRecord& record) {
 
 static void StoreDlScanCache(uint32_t listAddr, uint32_t nbytes, uint64_t layoutHash,
                              uint64_t contentDigest, uint64_t writeGeneration,
-                             bool mayContainDraw, const DlScanCacheEntry& entry,
+                             bool mayContainDraw, bool auroraList, const DlScanCacheEntry& entry,
                              std::vector<DlCpWrite>&& cpWrites, const uint8_t* flattened,
                              uint32_t flattenedBytes) {
     auto& s_cache = DlScanCache();
@@ -597,12 +668,14 @@ static void StoreDlScanCache(uint32_t listAddr, uint32_t nbytes, uint64_t layout
         s_cache.storedCommandBytes - replacedBytes + incomingBytes > kDlScanCacheMaxStoredBytes) {
         s_cache.entries.clear();
         s_cache.storedCommandBytes = 0;
+        ++s_dlStats.clears;
         replacing = false;
         replacedBytes = 0;
     }
     DlScanCacheRecord record{};
     record.result = entry;
     record.mayContainDraw = mayContainDraw;
+    record.auroraList = auroraList;
     record.result.listAddr = CanonicalizeGxMainRamAddress(listAddr);
     record.result.nbytes = nbytes;
     record.result.layoutHash = layoutHash;
@@ -1326,8 +1399,22 @@ extern "C" void GxNotifyDisplayListMemoryWrite(uint32_t addr, uint32_t size) {
     return false;
 }
 
+static void CallDisplayListImpl(uint32_t listAddr, uint32_t nbytes);
 extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes) {
+    if (!DlStatsEnabled()) {
+        CallDisplayListImpl(listAddr, nbytes);
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    CallDisplayListImpl(listAddr, nbytes);
+    s_dlStats.ns += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+}
+
+static void CallDisplayListImpl(uint32_t listAddr, uint32_t nbytes) {
     if (nbytes == 0 || listAddr == 0) return;
+    const bool stats = DlStatsEnabled();
+    if (stats) { DlStatsTick(); ++s_dlStats.calls; }
     static const int s_skipId = std::getenv("SPM_SKIP_MATDL") ? std::atoi(std::getenv("SPM_SKIP_MATDL")) : -1;  // diagnostic: drop the geometry list drawn after material list <id>
     static bool s_skipNext = false;
     try {
@@ -1355,12 +1442,14 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
                 EnsureAuroraFrameActive();
                 GXMarkFrameWork();
                 GXCallDisplayList(hostDl, hostSize);
+                if (stats) ++s_dlStats.spmHost;
                 return;
             }
         }
         if (s_skipNext) { s_skipNext = false; return; }
 
-        const bool allowScanCache = nbytes <= kDlScanCacheMaxEntryBytes;
+        const bool extendedCache = DlCacheExtended();
+        const bool allowScanCache = nbytes <= (extendedCache ? kDlScanCacheMaxEntryBytes : 64u * 1024u);
         const uint64_t scanLayoutHash = allowScanCache ? HashScanLayoutState() : 0;
         // The digest is computed lazily inside the probe: an entry whose covering
         // write-tracking granules have not moved since it was stored keeps its
@@ -1369,10 +1458,14 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
             allowScanCache ? ProbeDlScanCache(list, listAddr, nbytes, scanLayoutHash)
                            : DlScanCacheProbe{};
         const DlScanCacheRecord* cached = probe.record;
+        if (!extendedCache && cached != nullptr && !cached->mayContainDraw) cached = nullptr;  // old behaviour (A/B)
 
         // The scan a cached record came from already walked the list for this,
         // so only a miss pays for DisplayListMayContainDraw.
-        const bool auroraList = ListHasAuroraCommand(list, nbytes);
+        // Both walks below are pure functions of the list bytes, so a cached record answers them: ~700 register-only
+        // lists a frame in a Brawl match were walked twice on every call before they were cached too.
+        const bool auroraList =
+            cached != nullptr && extendedCache ? cached->auroraList : ListHasAuroraCommand(list, nbytes);
         if (auroraList) g_boundTexMaps.fill(BoundTexInfo{});
         { static int s_callLog = 0;
           if (s_callLog++ < 60) RT_LOGF(RT_TAG_GX, "[spmdl] call 0x%08X %u bytes aurora=%d\n", listAddr, nbytes, auroraList ? 1 : 0); }  // the list rebinds textures behind the cache
@@ -1390,7 +1483,16 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
         }
         const bool mayContainDraw = auroraList ? false
             : (cached != nullptr) ? cached->mayContainDraw : DisplayListMayContainDraw(list, nbytes);
+        if (stats) {
+            if (!allowScanCache) ++s_dlStats.tooBig;
+        }
         if (!mayContainDraw) {
+            if (stats) { ++s_dlStats.noDraw; if (cached != nullptr) ++s_dlStats.noDrawCached; }
+            if (allowScanCache && cached == nullptr && extendedCache) {
+                const uint64_t contentDigest = probe.digestValid ? probe.contentDigest : DlContentDigest(list, nbytes);
+                StoreDlScanCache(listAddr, nbytes, scanLayoutHash, contentDigest, probe.writeGeneration,
+                                 /*mayContainDraw=*/false, auroraList, DlScanCacheEntry{}, {}, nullptr, 0u);
+            }
             EnsureAuroraFrameActive();
             GXMarkFrameWork();
             GXCallDisplayList(list, nbytes);
@@ -1418,6 +1520,16 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
         bool flattenOk = false;
         const uint8_t* auroraStream = nullptr;
         uint32_t auroraStreamBytes = 0;
+        if (stats) {
+            if (cached != nullptr) {
+                ++(probe.fastHit ? s_dlStats.fastHit : s_dlStats.digestHit);
+            } else if (allowScanCache) {
+                ++(probe.found ? s_dlStats.changed : s_dlStats.absent);
+                s_dlStats.missBytes += nbytes;
+            } else {
+                s_dlStats.missBytes += nbytes;
+            }
+        }
         if (cached != nullptr) {
             const auto& entry = cached->result;
             scanOk = entry.scanOk;
@@ -1480,6 +1592,10 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
             // Nested lists stay uncached: the digest only covers the outer list, so a
             // rewritten callee would go undetected. Everything else is cacheable since the
             // scan/flatten are pure functions of the list bytes and the layout-hash cache key.
+            if (stats) {
+                if (dlHasNestedDl) ++s_dlStats.nested;
+                if (!(allowScanCache && scanOk && !dlHasNestedDl && (!needsFlatten || flattenOk))) ++s_dlStats.notStored;
+            }
             if (allowScanCache && scanOk && !dlHasNestedDl && (!needsFlatten || flattenOk)) {
                 DlScanCacheEntry entry{};
                 entry.listAddr = CanonicalizeGxMainRamAddress(listAddr);
@@ -1504,7 +1620,7 @@ extern "C" void GX__CallDisplayList_80172f64(uint32_t listAddr, uint32_t nbytes)
                 const uint64_t contentDigest =
                     probe.digestValid ? probe.contentDigest : DlContentDigest(list, nbytes);
                 StoreDlScanCache(listAddr, nbytes, scanLayoutHash, contentDigest,
-                                 probe.writeGeneration, mayContainDraw, entry, std::move(cpWrites),
+                                 probe.writeGeneration, mayContainDraw, auroraList, entry, std::move(cpWrites),
                                  storeFlattened ? flattened.data() : nullptr,
                                  storeFlattened ? static_cast<uint32_t>(flattened.size()) : 0u);
             }
