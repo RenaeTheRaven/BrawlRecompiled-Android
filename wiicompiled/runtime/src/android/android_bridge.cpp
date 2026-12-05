@@ -64,9 +64,9 @@ JNIEXPORT void JNICALL Java_com_wither_nsmbw_GameActivity_nativeApplyDisplaySett
     JNIEnv*, jclass, jint aspect, jfloat renderScale, jboolean showFps)
 {
     // Through the settings overlay, so the game's own settings window shows the same choice. A scale
-    // of 0 is "match the screen".
+    // of 0 is "match the screen" up to 1080p, -1 the full screen.
     settings_overlay::SetAspect(aspect < 0 || aspect > 3 ? DisplaySettings::kAspectFill : static_cast<int32_t>(aspect));
-    settings_overlay::SetRenderScale(renderScale >= 0.0f ? renderScale : 1.0f);
+    settings_overlay::SetRenderScale(renderScale >= 0.0f || renderScale == -1.0f ? renderScale : 1.0f);
     settings_overlay::SetShowFps(showFps == JNI_TRUE);
 }
 

@@ -19,6 +19,9 @@ namespace {
 
 constexpr float kLinesPerScale = 480.0f;
 constexpr float kRatio16x9 = 16.0f / 9.0f;
+#ifdef __ANDROID__
+constexpr float kMatchScreenMaxLinesAndroid = 1080.0f;
+#endif
 
 std::mutex g_mutex;
 Settings g_current;
@@ -39,7 +42,7 @@ bool SurfaceWiderThan169() {
            static_cast<float>(g_surfaceWidth) / static_cast<float>(g_surfaceHeight) > kRatio16x9;
 }
 
-// Render scale 0 ("match screen resolution"): exactly as many lines as the picture is tall on the
+// Render scale 0 or -1 ("match screen resolution"): exactly as many lines as the picture is tall on the
 // surface, so it renders 1:1 (a 2560x1080 surface in Fill renders 2560x1080, with the game's view
 // widened to match), not the window size with the EFB's workspace rows squeezed in.
 float RenderLines(float renderScale, int32_t aspect) {
@@ -49,7 +52,14 @@ float RenderLines(float renderScale, int32_t aspect) {
     const float w = static_cast<float>(g_surfaceWidth), h = static_cast<float>(g_surfaceHeight);
     const bool fillsSurface = aspect == kAspectFill && SurfaceWiderThan169();
     const float pictureAspect = aspect == kAspect4x3 ? 4.0f / 3.0f : aspect == kAspectCinematic ? kRatioCinematic : kRatio16x9;
-    return fillsSurface ? h : std::min(h, w / pictureAspect);
+    const float lines = fillsSurface ? h : std::min(h, w / pictureAspect);
+#ifdef __ANDROID__
+    // Handheld GPUs: 0, the default, stops at 1080 lines, since a 1440p phone or a 4K screen over USB-C
+    // would drop frames at full height (the AYN Thor is ~85% busy at 1080p). -1 is the full screen.
+    return renderScale == 0.0f ? std::min(lines, kMatchScreenMaxLinesAndroid) : lines;
+#else
+    return lines;
+#endif
 }
 
 void ApplyRenderer(const Settings& settings) {

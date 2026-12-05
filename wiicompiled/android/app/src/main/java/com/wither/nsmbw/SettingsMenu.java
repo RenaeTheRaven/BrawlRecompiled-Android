@@ -143,9 +143,12 @@ final class SettingsMenu {
         for (int i = 0; i < scales.length; ++i) {
             if (scales[i] <= 0f) {
                 final DisplayMetrics m = activity.getResources().getDisplayMetrics();
-                labels[i] = AppSettings.resolutionLabel(0f) + "  ·  " + Math.max(m.widthPixels, m.heightPixels)
-                        + "×" + Math.min(m.widthPixels, m.heightPixels);
-                if (settings.resolutionScale() <= 0f) selected = i;
+                // 0 is capped at 1080 lines by the runtime; -1 is the full screen.
+                final int sw = Math.max(m.widthPixels, m.heightPixels), sh = Math.min(m.widthPixels, m.heightPixels);
+                final int lines = scales[i] == 0f ? Math.min(sh, 1080) : sh;
+                labels[i] = AppSettings.resolutionLabel(scales[i]) + "  ·  " + Math.round((float) sw * lines / sh)
+                        + "×" + lines;
+                if (scales[i] == settings.resolutionScale()) selected = i;
                 continue;
             }
             final int lines = Math.round(480 * scales[i]);
