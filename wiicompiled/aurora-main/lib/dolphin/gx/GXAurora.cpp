@@ -62,6 +62,7 @@ void AuroraSetViewportFixedAspect(float aspect) {
 }
 
 void AuroraGetRenderSize(u32* width, u32* height) {
+  aurora::gx::fifo::sync_decoder();
   // The guest CPU thread uses this safe render-size value outside render passes.
   const auto renderSize = aurora::gfx::get_frame_buffer_size();
   if (width != nullptr) {
@@ -73,6 +74,7 @@ void AuroraGetRenderSize(u32* width, u32* height) {
 }
 
 void AuroraGetPictureSize(u32* width, u32* height) {
+  aurora::gx::fifo::sync_decoder();
   const auto renderSize = aurora::gfx::get_frame_buffer_size();
   const auto [baseWidth, baseHeight] = aurora::vi::configured_fb_size();
   const auto [visibleWidth, visibleHeight] = aurora::vi::visible_fb_size();
@@ -182,6 +184,7 @@ void GXRestoreViewportScissorRender() {
 }
 
 void GXSetTexCopySrcRender(u16 left, u16 top, u16 wd, u16 ht) {
+  aurora::gx::fifo::sync_decoder();
   aurora::gx::g_gxState.texCopySrc = {left, top, wd, ht};
   aurora::gx::g_gxState.texCopySrcRenderSpace = true;
 }

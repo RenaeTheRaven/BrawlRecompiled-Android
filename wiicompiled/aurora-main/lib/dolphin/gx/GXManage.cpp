@@ -262,13 +262,25 @@ GXFifoObj* GXInit(void* base, u32 size) {
 }
 
 void GXDrawDone() {
-  aurora::gx::fifo::drain();
+  // Nothing here waits on the GPU (that runs at frame end), so on the GX decode thread queuing the work
+  // keeps the order; CPU reads of decoder results (EFB copies to RAM, PeekZ) sync for themselves.
+  if (aurora::gx::fifo::threaded()) {
+    aurora::gx::fifo::flush();
+  } else {
+    aurora::gx::fifo::drain();
+  }
   if (DrawDoneCB != nullptr)
     DrawDoneCB();
 }
 
 void GXSetDrawDone() {
-  aurora::gx::fifo::drain();
+  // Nothing here waits on the GPU (that runs at frame end), so on the GX decode thread queuing the work
+  // keeps the order; CPU reads of decoder results (EFB copies to RAM, PeekZ) sync for themselves.
+  if (aurora::gx::fifo::threaded()) {
+    aurora::gx::fifo::flush();
+  } else {
+    aurora::gx::fifo::drain();
+  }
   if (DrawDoneCB != nullptr)
     DrawDoneCB();
 }

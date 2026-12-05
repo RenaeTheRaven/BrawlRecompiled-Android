@@ -1,5 +1,6 @@
 extern "C" int g_spmBBoxArmed;
 namespace aurora::gx::fifo { extern float g_spmScreenWiden; }
+#include <cstring>
 #include <atomic>
 #include "gx.hpp"
 #include "__gx.h"
@@ -324,7 +325,19 @@ GXRenderModeObj GXMpal480IntDf = {
     {8, 8, 10, 12, 10, 8, 8},
 };
 
+namespace {
+// GX decode thread: copy state and copies belong to the decoder, so the game thread queues them in
+// stream order instead of waiting for the decoder to catch up (a wait per copy costs whole milliseconds).
+bool queue_on_decoder() noexcept { return aurora::gx::fifo::threaded() && !aurora::gx::fifo::on_decode_thread(); }
+u64 f32_bits(f32 v) noexcept { u32 b; std::memcpy(&b, &v, 4); return b; }
+f32 bits_f32(u64 v) noexcept { const u32 b = static_cast<u32>(v); f32 f; std::memcpy(&f, &b, 4); return f; }
+// The display copy source height as the game thread last set it (GXSetDispCopyYScale returns a line
+// count from it), so the setter need not wait for the decoder. 0: unknown, read the decoder's.
+u16 g_producerDispCopyHeight = 0;
+} // namespace
+
 void GXAdjustForOverscan(GXRenderModeObj* rmin, GXRenderModeObj* rmout, u16 hor, u16 ver) {
+  aurora::gx::fifo::sync_decoder();
   *rmout = *rmin;
   const auto renderSize = aurora::gfx::get_render_target_size();
   rmout->fbWidth = static_cast<u16>(std::min<uint32_t>(renderSize.x, UINT16_MAX));
@@ -333,24 +346,48 @@ void GXAdjustForOverscan(GXRenderModeObj* rmin, GXRenderModeObj* rmout, u16 hor,
 }
 
 void GXSetDispCopySrc(u16 left, u16 top, u16 wd, u16 ht) {
-  g_gxState.dispCopySrc = {left, top, wd, ht};
+  g_producerDispCopyHeight = ht;
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 l, u64 t, u64 w, u64 h) {
+      g_gxState.dispCopySrc = {static_cast<s32>(l), static_cast<s32>(t), static_cast<s32>(w), static_cast<s32>(h)};
+    }, left, top, wd, ht);
+  } else {
+    g_gxState.dispCopySrc = {left, top, wd, ht};
+  }
   GX_WRITE_RAS_REG(0x49000000u | ((static_cast<u32>(top) & 0x3ffu) << 10) | (static_cast<u32>(left) & 0x3ffu));
   GX_WRITE_RAS_REG(0x4a000000u | (((static_cast<u32>(ht) - 1u) * 0x400u) & 0x000ffc00u) |
                    ((static_cast<u32>(wd) - 1u) & 0x3ffu));
 }
 
 void GXSetTexCopySrc(u16 left, u16 top, u16 wd, u16 ht) {
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 l, u64 t, u64 w, u64 h) { GXSetTexCopySrc(l, t, w, h); }, left, top, wd, ht);
+    return;
+  }
   g_gxState.texCopySrc = {left, top, wd, ht};
   g_gxState.texCopySrcRenderSpace = false;
 }
 
 void GXSetDispCopyDst(u16 wd, u16 ht) {
-  g_gxState.dispCopyDstWidth = wd;
-  g_gxState.dispCopyDstHeight = ht;
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 w, u64 h, u64, u64) {
+      g_gxState.dispCopyDstWidth = static_cast<u16>(w);
+      g_gxState.dispCopyDstHeight = static_cast<u16>(h);
+    }, wd, ht);
+  } else {
+    g_gxState.dispCopyDstWidth = wd;
+    g_gxState.dispCopyDstHeight = ht;
+  }
   GX_WRITE_RAS_REG(0x4d000000u | ((((static_cast<u32>(wd) & 0x7fffu) << 1) >> 5) & 0x3ffu));
 }
 
 void GXSetTexCopyDst(u16 wd, u16 ht, GXTexFmt fmt, GXBool mipmap) {
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 w, u64 h, u64 f, u64 m) {
+      GXSetTexCopyDst(w, h, static_cast<GXTexFmt>(f), static_cast<GXBool>(m));
+    }, wd, ht, fmt, mipmap);
+    return;
+  }
   g_gxState.texCopyFmt = fmt;
   g_gxState.texCopyDstWidth = wd;
   g_gxState.texCopyDstHeight = ht;
@@ -358,19 +395,34 @@ void GXSetTexCopyDst(u16 wd, u16 ht, GXTexFmt fmt, GXBool mipmap) {
 }
 
 void GXSetDispCopyFrame2Field(u32 mode) {
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 m, u64, u64, u64) { GXSetDispCopyFrame2Field(static_cast<u32>(m)); }, mode);
+    return;
+  }
   g_gxState.dispCopyFrame2Field = mode & 3;
 }
 
 void GXSetCopyClamp(GXFBClamp clamp) {
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 c, u64, u64, u64) { GXSetCopyClamp(static_cast<GXFBClamp>(c)); }, clamp);
+    return;
+  }
   g_gxState.copyClamp = static_cast<GXFBClamp>(static_cast<u32>(clamp) & 3);
 }
 
 u32 GXSetDispCopyYScale(f32 vscale) {
   const u32 iScale = y_scale_to_integer(vscale);
-  g_gxState.dispCopyYScale = vscale;
+  u16 srcHeight = g_producerDispCopyHeight;
+  if (queue_on_decoder() && srcHeight != 0) {
+    aurora::gx::fifo::call([](u64 v, u64, u64, u64) { g_gxState.dispCopyYScale = bits_f32(v); }, f32_bits(vscale));
+  } else {
+    aurora::gx::fifo::sync_decoder();
+    g_gxState.dispCopyYScale = vscale;
+    srcHeight = static_cast<u16>(g_gxState.dispCopySrc.height);
+  }
   GX_WRITE_RAS_REG(0x4e000000u | iScale);
   __gx->bpSent = 0;
-  return get_num_xfb_lines_internal(static_cast<u16>(g_gxState.dispCopySrc.height), iScale);
+  return get_num_xfb_lines_internal(srcHeight, iScale);
 }
 
 void GXSetCopyClear(GXColor color, u32 depth) {
@@ -396,50 +448,98 @@ void GXSetCopyClear(GXColor color, u32 depth) {
   __gx->bpSent = 1;
 }
 
-void GXSetCopyFilter(GXBool aa, u8 sample_pattern[12][2], GXBool vf, u8 vfilter[7]) {
-  g_gxState.copyFilterAa = aa;
-  g_gxState.copyFilterVf = vf;
+using CopySamplePattern = std::array<std::array<u8, 2>, 12>;
+using CopyVFilter = std::array<u8, 7>;
+static void apply_copy_filter(GXBool aa, u8 sample_pattern[12][2], GXBool vf, u8 vfilter[7], CopySamplePattern& pattern,
+                              CopyVFilter& vfilterOut) {
   if (sample_pattern) {
-    for (size_t i = 0; i < g_gxState.copyFilterSamplePattern.size(); ++i) {
-      g_gxState.copyFilterSamplePattern[i][0] = sample_pattern[i][0];
-      g_gxState.copyFilterSamplePattern[i][1] = sample_pattern[i][1];
+    for (size_t i = 0; i < pattern.size(); ++i) {
+      pattern[i][0] = sample_pattern[i][0];
+      pattern[i][1] = sample_pattern[i][1];
     }
   }
   if (vfilter) {
-    for (size_t i = 0; i < g_gxState.copyFilterVFilter.size(); ++i) {
-      g_gxState.copyFilterVFilter[i] = vfilter[i];
+    for (size_t i = 0; i < vfilterOut.size(); ++i) {
+      vfilterOut[i] = vfilter[i];
     }
   }
-
   if (!aa) {
-    for (auto& sample : g_gxState.copyFilterSamplePattern) {
+    for (auto& sample : pattern) {
       sample = {6, 6};
     }
   }
   if (!vf) {
-    g_gxState.copyFilterVFilter = {0, 0, 21, 22, 21, 0, 0};
+    vfilterOut = {0, 0, 21, 22, 21, 0, 0};
+  }
+}
+
+void GXSetCopyFilter(GXBool aa, u8 sample_pattern[12][2], GXBool vf, u8 vfilter[7]) {
+  // The game thread's copy of the decoder's filter state, so this setter can queue instead of waiting.
+  static bool haveMirror = false;
+  static CopySamplePattern mirrorPattern{};
+  static CopyVFilter mirrorVFilter{};
+  const CopySamplePattern* pattern;
+  const CopyVFilter* vfilterState;
+  if (queue_on_decoder()) {
+    if (!haveMirror) {
+      aurora::gx::fifo::sync_decoder();
+      mirrorPattern = g_gxState.copyFilterSamplePattern;
+      mirrorVFilter = g_gxState.copyFilterVFilter;
+      haveMirror = true;
+    }
+    apply_copy_filter(aa, sample_pattern, vf, vfilter, mirrorPattern, mirrorVFilter);
+    u64 words[4]{};
+    std::memcpy(words, mirrorPattern.data(), sizeof(mirrorPattern));
+    std::memcpy(&words[3], mirrorVFilter.data(), sizeof(mirrorVFilter));
+    words[3] |= static_cast<u64>((aa ? 1u : 0u) | (vf ? 2u : 0u)) << 56;
+    aurora::gx::fifo::call([](u64 a, u64 b, u64 c, u64 d) {
+      const u64 w[3]{a, b, c};
+      std::memcpy(g_gxState.copyFilterSamplePattern.data(), w, sizeof(g_gxState.copyFilterSamplePattern));
+      std::memcpy(g_gxState.copyFilterVFilter.data(), &d, sizeof(g_gxState.copyFilterVFilter));
+      g_gxState.copyFilterAa = static_cast<GXBool>((d >> 56) & 1u);
+      g_gxState.copyFilterVf = static_cast<GXBool>((d >> 57) & 1u);
+    }, words[0], words[1], words[2], words[3]);
+    pattern = &mirrorPattern;
+    vfilterState = &mirrorVFilter;
+  } else {
+    aurora::gx::fifo::sync_decoder();
+    haveMirror = false;
+    g_gxState.copyFilterAa = aa;
+    g_gxState.copyFilterVf = vf;
+    apply_copy_filter(aa, sample_pattern, vf, vfilter, g_gxState.copyFilterSamplePattern, g_gxState.copyFilterVFilter);
+    pattern = &g_gxState.copyFilterSamplePattern;
+    vfilterState = &g_gxState.copyFilterVFilter;
   }
 
-  GX_WRITE_RAS_REG(pack_copy_filter_samples(0x01, g_gxState.copyFilterSamplePattern, 0));
-  GX_WRITE_RAS_REG(pack_copy_filter_samples(0x02, g_gxState.copyFilterSamplePattern, 6));
-  GX_WRITE_RAS_REG(pack_copy_filter_samples(0x03, g_gxState.copyFilterSamplePattern, 12));
-  GX_WRITE_RAS_REG(pack_copy_filter_samples(0x04, g_gxState.copyFilterSamplePattern, 18));
-  GX_WRITE_RAS_REG(pack_copy_filter0(g_gxState.copyFilterVFilter));
-  GX_WRITE_RAS_REG(pack_copy_filter1(g_gxState.copyFilterVFilter));
+  GX_WRITE_RAS_REG(pack_copy_filter_samples(0x01, *pattern, 0));
+  GX_WRITE_RAS_REG(pack_copy_filter_samples(0x02, *pattern, 6));
+  GX_WRITE_RAS_REG(pack_copy_filter_samples(0x03, *pattern, 12));
+  GX_WRITE_RAS_REG(pack_copy_filter_samples(0x04, *pattern, 18));
+  GX_WRITE_RAS_REG(pack_copy_filter0(*vfilterState));
+  GX_WRITE_RAS_REG(pack_copy_filter1(*vfilterState));
   __gx->bpSent = 0;
 }
 
 void GXSetDispCopyGamma(GXGamma gamma) {
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 g, u64, u64, u64) { GXSetDispCopyGamma(static_cast<GXGamma>(g)); }, gamma);
+    return;
+  }
   g_gxState.dispCopyGamma = static_cast<GXGamma>(static_cast<u32>(gamma) & 3u);
   g_gxState.bpRegCache[0x52] = (g_gxState.bpRegCache[0x52] & ~(3u << 7)) |
                                ((static_cast<u32>(g_gxState.dispCopyGamma) & 3u) << 7);
 }
 
 void GXCopyDisp(void* dest, GXBool clear) {
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 d, u64 c, u64, u64) { GXCopyDisp(reinterpret_cast<void*>(d), static_cast<GXBool>(c)); },
+                           reinterpret_cast<u64>(dest), clear);
+    return;
+  }
   g_spmBBoxArmed = 0;  // a box cleared but never read this frame stops costing CPU projection
   (void)dest;
   // Finish queued commands before this copy reads live EFB state.
-  if (aurora::gx::fifo::get_buffer_size() != 0) {
+  if (aurora::gx::fifo::has_pending()) {
     aurora::gx::fifo::drain();
   }
   // Round the edges to the nearest render row, as texture copies do. Rounding outward like a scissor
@@ -477,15 +577,20 @@ extern "C" void AuroraSetTexturePatches(bool enabled) { g_texturePatches.store(e
 
 extern "C" int g_spmDrawDump;
 void GXCopyTex(void* dest, GXBool clear) {
+  if (queue_on_decoder()) {
+    aurora::gx::fifo::call([](u64 d, u64 c, u64, u64) { GXCopyTex(reinterpret_cast<void*>(d), static_cast<GXBool>(c)); },
+                           reinterpret_cast<u64>(dest), clear);
+    return;
+  }
   g_statCopies.fetch_add(1, std::memory_order_relaxed);
   if (g_spmDrawDump) {  // SPM diagnostic: copies in draw order during the dump frame
-    if (aurora::gx::fifo::get_buffer_size() != 0) aurora::gx::fifo::drain();
+    if (aurora::gx::fifo::has_pending()) aurora::gx::fifo::drain();
     std::fprintf(stderr, "[aurora] [2] [aurora::gx::fifo] [spmdraw] COPYTEX src %d,%d %dx%d dst %ux%u clear %d\n",
                  g_gxState.texCopySrc.x, g_gxState.texCopySrc.y, g_gxState.texCopySrc.width, g_gxState.texCopySrc.height,
                  g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight, (int)clear);
   }
   // Texture copies must see all earlier draws and state changes.
-  if (aurora::gx::fifo::get_buffer_size() != 0) {
+  if (aurora::gx::fifo::has_pending()) {
     aurora::gx::fifo::drain();
   }
   auto sourceRect = map_texture_copy_source(g_gxState.texCopySrc, g_gxState.texCopySrcRenderSpace);
@@ -643,6 +748,7 @@ void GXCopyTex(void* dest, GXBool clear) {
 }
 
 void GXClearBoundingBox() {
+  aurora::gx::fifo::sync_decoder();
   g_gxState.boundingBox = {1023, 0, 1023, 0};
   g_spmBBoxArmed = 1;
   GX_WRITE_RAS_REG(0x550003FFu);
@@ -651,6 +757,7 @@ void GXClearBoundingBox() {
 }
 
 void GXReadBoundingBox(u16* left, u16* right, u16* top, u16* bottom) {
+  aurora::gx::fifo::sync_decoder();
   g_spmBBoxArmed = 0;
   if (left) {
     *left = g_gxState.boundingBox[0];

@@ -5,6 +5,7 @@
 #include <absl/container/flat_hash_set.h>
 #include <array>
 #include "command_processor.hpp"
+#include "fifo.hpp"
 
 #include "../gfx/common.hpp"
 #include "../dolphin/gx/__gx.h"
@@ -1585,6 +1586,13 @@ static void handle_bp(u32 value, bool bigEndian) {
 }
 
 extern "C" void GXApplyBPReg(u8 reg, u32 value) {
+  // The runtime's raw-FIFO parser lands here: with the GX decode thread this must run in stream
+  // order behind the commands already queued, not straight into the decoder's state.
+  if (aurora::gx::fifo::threaded() && !aurora::gx::fifo::on_decode_thread()) {
+    aurora::gx::fifo::call([](u64 r, u64 v, u64, u64) { GXApplyBPReg(static_cast<u8>(r), static_cast<u32>(v)); },
+                           reg, value);
+    return;
+  }
   const bool wasDirty = g_gxState.stateDirty;
   handle_bp((static_cast<u32>(reg) << 24) | (value & 0x00FFFFFFu), true);
   if (MergeSuspectsOn()) note_write(0, 0x100 | reg, value & 0x00FFFFFFu, wasDirty);

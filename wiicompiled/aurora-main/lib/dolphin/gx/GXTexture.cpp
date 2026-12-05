@@ -1,5 +1,6 @@
 #include "gx.hpp"
 #include "__gx.h"
+#include "../../gx/fifo.hpp"
 
 #include "../../gfx/texture.hpp"
 #include "../../gfx/texture_replacement.hpp"
@@ -408,7 +409,16 @@ void GXInitTlutObj(GXTlutObj* obj_, const void* data, GXTlutFmt format, u16 entr
 
   SET_REG_FIELD(0, obj->tlut, 2, 10, format);
   SET_REG_FIELD(0, obj->loadTlut0, 8, 24, 0x64);
-  aurora::gfx::texture_replacement::register_tlut(obj_, data, format, entries);
+  if (aurora::g_config.allowTextureReplacements) {
+    // Its tables are read by the decoder, so update them in stream order.
+    aurora::gx::fifo::call(
+        [](u64 o, u64 d, u64 f, u64 e) {
+          aurora::gfx::texture_replacement::register_tlut(reinterpret_cast<const GXTlutObj*>(o),
+                                                          reinterpret_cast<const void*>(d),
+                                                          static_cast<GXTlutFmt>(f), static_cast<u16>(e));
+        },
+        reinterpret_cast<u64>(obj_), reinterpret_cast<u64>(data), format, entries);
+  }
 }
 
 void GXInitTlutObjData(GXTlutObj* obj_, const void* data) {
@@ -429,7 +439,13 @@ void GXLoadTlut(const GXTlutObj* obj_, u32 idx) {
   GX_WRITE_RAS_REG(loadTlut1);
   __GXFlushTextureState();
 
-  aurora::gfx::texture_replacement::load_tlut(obj_, idx);
+  if (aurora::g_config.allowTextureReplacements) {
+    aurora::gx::fifo::call(
+        [](u64 o, u64 i, u64, u64) {
+          aurora::gfx::texture_replacement::load_tlut(reinterpret_cast<const GXTlutObj*>(o), static_cast<u32>(i));
+        },
+        reinterpret_cast<u64>(obj_), idx);
+  }
   emit_loaded_tlut_metadata(*obj, idx);
 }
 

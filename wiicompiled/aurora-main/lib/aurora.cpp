@@ -45,6 +45,15 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <cerrno>
+#include <climits>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sched.h>
+#include <unistd.h>
+#endif
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 
 #ifdef AURORA_ENABLE_GX
 namespace aurora::gx {
@@ -59,6 +68,15 @@ AuroraConfig g_config;
 uint32_t g_sdlCustomEventsStart;
 char g_gameName[4];
 std::atomic<AuroraFrameWorkerWaitCallback> g_frameWorkerWaitCallback{nullptr};
+
+void service_frame_worker_wait() noexcept {
+#ifdef AURORA_ENABLE_GX
+  if (gx::fifo::on_decode_thread()) return;
+#endif
+  if (const auto callback = g_frameWorkerWaitCallback.load(std::memory_order_acquire)) {
+    callback();
+  }
+}
 // Presentation schedule for the frame being sealed, set by the producer. Jobs carry absolute
 // deadlines derived from it, so the presenter cannot drift. Zero means present when ready.
 std::atomic<uint64_t> g_presentScheduleBaseNanos{0};
@@ -299,6 +317,129 @@ bool frame_worker_requested() noexcept {
 bool run_frame_worker_cycle(gfx::SealedFrame& sealedFrame) noexcept;
 #endif
 
+
+} // namespace
+
+// ---- Hot-thread CPU placement -------------------------------------------------------------------
+namespace {
+int read_affinity_mode() noexcept {
+  if (const char* env = std::getenv("AURORA_AFFINITY"); env != nullptr && env[0] >= '0' && env[0] <= '2') {
+    return env[0] - '0';
+  }
+#if defined(__ANDROID__)
+  char value[PROP_VALUE_MAX] = {};
+  if (__system_property_get("debug.brawl.affinity", value) > 0 && value[0] >= '0' && value[0] <= '2') {
+    return value[0] - '0';
+  }
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+std::atomic<int> g_affinityMode{-1};
+std::atomic<uint32_t> g_affinityGeneration{1};
+
+#if defined(__linux__) || defined(__ANDROID__)
+struct CpuTopology {
+  bool valid = false;  // false: one cluster (or unreadable), nothing to choose between
+  cpu_set_t all{}, big{}, fastest{}, rest{};
+};
+
+const CpuTopology& cpu_topology() noexcept {
+  static const CpuTopology topology = [] {
+    CpuTopology t;
+    CPU_ZERO(&t.all);
+    CPU_ZERO(&t.big);
+    CPU_ZERO(&t.fastest);
+    CPU_ZERO(&t.rest);
+    const long count = std::min<long>(sysconf(_SC_NPROCESSORS_CONF), CPU_SETSIZE);
+    std::vector<long> freq(static_cast<size_t>(std::max<long>(count, 0)), 0);
+    long lo = LONG_MAX, hi = 0;
+    for (long cpu = 0; cpu < count; ++cpu) {
+      char path[96];
+      std::snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", cpu);
+      if (FILE* f = std::fopen(path, "r")) {
+        if (std::fscanf(f, "%ld", &freq[cpu]) != 1) freq[cpu] = 0;
+        std::fclose(f);
+      }
+      CPU_SET(cpu, &t.all);
+      if (freq[cpu] > 0) {
+        lo = std::min(lo, freq[cpu]);
+        hi = std::max(hi, freq[cpu]);
+      }
+    }
+    if (hi == 0 || lo == hi) return t;
+    for (long cpu = 0; cpu < count; ++cpu) {
+      if (freq[cpu] > lo) CPU_SET(cpu, &t.big);
+      if (freq[cpu] == hi) CPU_SET(cpu, &t.fastest);
+      if (freq[cpu] > lo && freq[cpu] != hi) CPU_SET(cpu, &t.rest);
+    }
+    if (CPU_COUNT(&t.rest) == 0) t.rest = t.big;  // two clusters: the others share the fast one
+    t.valid = true;
+    std::string desc;
+    for (long cpu = 0; cpu < count; ++cpu) {
+      desc += fmt::format("{}{}:{}MHz", desc.empty() ? "" : " ", cpu, freq[cpu] / 1000);
+    }
+    Log.info("CPU clusters: {}", desc);
+    return t;
+  }();
+  return topology;
+}
+#endif
+
+const char* role_name(ThreadRole role) noexcept {
+  switch (role) {
+  case ThreadRole::Game: return "game";
+  case ThreadRole::Decode: return "GX decode";
+  case ThreadRole::FrameWorker: return "frame worker";
+  case ThreadRole::Presenter: return "presenter";
+  }
+  return "?";
+}
+} // namespace
+
+void reread_thread_affinity_setting() noexcept {
+  const int mode = read_affinity_mode();
+  if (g_affinityMode.exchange(mode, std::memory_order_relaxed) != mode) {
+    g_affinityGeneration.fetch_add(1, std::memory_order_release);
+  }
+}
+
+void refresh_thread_affinity(ThreadRole role, uint32_t& seen) noexcept {
+  const uint32_t generation = g_affinityGeneration.load(std::memory_order_acquire);
+  if (generation == seen) return;
+  seen = generation;
+#if defined(__linux__) || defined(__ANDROID__)
+  int mode = g_affinityMode.load(std::memory_order_relaxed);
+  if (mode < 0) {
+    mode = read_affinity_mode();
+    g_affinityMode.store(mode, std::memory_order_relaxed);
+  }
+  const auto& t = cpu_topology();
+  if (!t.valid) return;
+  const cpu_set_t* set = &t.all;
+  if (mode == 1) {
+    set = &t.big;
+  } else if (mode == 2) {
+    set = role == ThreadRole::Game ? &t.fastest : &t.rest;
+  }
+  if (sched_setaffinity(0, sizeof(cpu_set_t), set) != 0) {
+    Log.warn("Could not set the {} thread's CPUs: errno {}", role_name(role), errno);
+    return;
+  }
+  std::string cpus;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    if (CPU_ISSET(cpu, set)) cpus += fmt::format("{}{}", cpus.empty() ? "" : ",", cpu);
+  }
+  Log.info("Thread placement {}: {} thread on CPUs {}", mode, role_name(role), cpus);
+#else
+  (void)role;
+#endif
+}
+
+namespace {
+
 void frame_worker_main() noexcept {
   {
     std::lock_guard lock(g_frameWorker.mutex);
@@ -310,6 +451,7 @@ void frame_worker_main() noexcept {
   // its pooled command lists keep their capacity across frames.
   gfx::SealedFrame sealedFrame;
 #endif
+  uint32_t affinitySeen = 0;
 
   for (;;) {
     {
@@ -320,6 +462,7 @@ void frame_worker_main() noexcept {
       }
       g_frameWorker.jobPending = false;
     }
+    refresh_thread_affinity(ThreadRole::FrameWorker, affinitySeen);
 
     // The CPU already decoded the sealed frame at its GX boundary; the worker only owns
     // encode/submit/present, so it never touches the producer's next FIFO buffer.
@@ -394,10 +537,9 @@ bool wait_for_frame_worker_private_for(FrameWorkerPhase phase, std::chrono::micr
 
   lock.unlock();
   // Both phases service the guest's alarm/retrace pump identically; the
-  // producer must keep its own timing alive however long it waits.
-  if (const auto callback = g_frameWorkerWaitCallback.load(std::memory_order_acquire)) {
-    callback();
-  }
+  // producer must keep its own timing alive however long it waits. The GX decode thread never
+  // runs guest code: the game thread waiting on it services the pump instead.
+  service_frame_worker_wait();
   return false;
 }
 
@@ -1120,6 +1262,7 @@ PresenterState g_presenter;
 std::atomic<bool> g_presenterStarted{false};
 
 void presenter_main() noexcept {
+  uint32_t presenterAffinitySeen = 0;
   if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) {
     Log.warn("Could not raise the asynchronous presenter thread priority: {}", SDL_GetError());
   }
@@ -1132,6 +1275,7 @@ void presenter_main() noexcept {
         break;
       }
       job = std::move(g_presenter.jobs.front());
+      refresh_thread_affinity(ThreadRole::Presenter, presenterAffinitySeen);
       g_presenter.jobs.pop_front();
       // V-Sync only, never for an inserted (interpolated) slot: drop this frame when the swapchain
       // is backed up, or when it is already late and a newer one waits. A slow scene with no
@@ -1410,6 +1554,9 @@ wgpu::BindGroup encode_presentation_snapshot(wgpu::CommandEncoder& encoder,
 #endif
 
 void shutdown() noexcept {
+#ifdef AURORA_ENABLE_GX
+  gx::fifo::stop_decode_thread();
+#endif
   stop_frame_worker();
 #ifdef AURORA_ENABLE_GX
   stop_presenter();
@@ -1921,6 +2068,8 @@ bool begin_frame() noexcept {
   // The asynchronous fast path below can return a logically prepared frame
   // without entering begin_frame_impl(), so loss must be checked before it.
   webgpu::fail_if_device_lost();
+  // Frame preparation touches renderer state the GX decode thread owns while it decodes.
+  if (gx::fifo::has_pending()) gx::fifo::drain();
 #endif
   if (!frame_worker_requested()) {
     return begin_frame_impl(true);
@@ -1998,6 +2147,7 @@ void end_frame() {
   // Seal all current GX work on the CPU while the renderer is known ready.
   // Later FIFO writes belong exclusively to the next frame.
   gx::fifo::drain();
+  gx::fifo::frame_boundary();
   {
     std::lock_guard lock(g_frameWorker.mutex);
     g_frameWorker.framePrepared = false;
@@ -2112,6 +2262,7 @@ bool aurora_button_icon_marker(int id) {
 }
 bool aurora_flush_efb_copies_to_ram() {
 #ifdef AURORA_ENABLE_GX
+  aurora::gx::fifo::sync_decoder();  // queued copies schedule their downloads on the decode thread
   if (!aurora::gfx::efb_ram::has_pending()) {
     return true;
   }
@@ -2148,6 +2299,7 @@ bool aurora_flush_efb_copies_to_ram() {
 }
 bool aurora_flush_efb_copy_to_ram(void* dest) {
 #ifdef AURORA_ENABLE_GX
+  aurora::gx::fifo::sync_decoder();
   if (dest == nullptr || !aurora::gfx::efb_ram::has_pending(dest)) {
     return false;
   }
@@ -2186,6 +2338,7 @@ bool aurora_flush_efb_copy_to_ram(void* dest) {
 }
 bool aurora_read_display_copy(uint8_t* rgba, uint32_t width, uint32_t height) {
 #ifdef AURORA_ENABLE_GX
+  aurora::gx::fifo::sync_decoder();
   // The last finished display copy (the frame on screen), read back once and scaled to width x height RGBA:
   // what a game that reads its XFB with the CPU sees (Brawl's Classic score screen picture).
   aurora::wait_for_frame_worker();

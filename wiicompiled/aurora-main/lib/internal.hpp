@@ -136,6 +136,16 @@ void wait_for_frame_worker() noexcept;
 std::chrono::nanoseconds wait_for_frame_worker_sealed() noexcept;
 bool wait_for_frame_worker_for(std::chrono::microseconds timeout) noexcept;
 std::recursive_mutex& renderer_gpu_mutex() noexcept;
+// Runs the runtime's frame-worker wait callback (guest alarm/retrace pump); a no-op on the GX decode thread.
+void service_frame_worker_wait() noexcept;
+// Hot-thread CPU placement (Android `debug.brawl.affinity`, env AURORA_AFFINITY): 0 = any core,
+// 1 (default) = keep the game, GX decode, frame and present threads off the slowest core cluster,
+// 2 = the game thread on the fastest cluster and the others on the remaining fast cores.
+enum class ThreadRole { Game, Decode, FrameWorker, Presenter };
+// Apply the current placement to the calling thread if it changed since `seen` (cheap otherwise).
+void refresh_thread_affinity(ThreadRole role, uint32_t& seen) noexcept;
+// Game thread, at a frame boundary: re-read the setting so it can be changed live.
+void reread_thread_affinity_setting() noexcept;
 
 template <typename T>
 class ArrayRef {
