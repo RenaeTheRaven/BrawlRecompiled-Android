@@ -101,7 +101,7 @@ own fighters keep theirs.
 The device keeps the game's compiled code after a build. When an update only changes the app or its runtime, the
 launcher shows **Update the Game**, which links the game again in a few seconds. An update that changes how the game
 is translated or compiled asks for a full build again. (Coming from builder 0.5.3, which didn't keep the compiled
-code, the first update needs one full build.) Builder 0.5.4 to 0.5.7 is a relink only.
+code, the first update needs one full build.) Builder 0.5.4 to 0.5.8 is a relink only.
 
 ### Licenses
 
@@ -148,8 +148,9 @@ Rendered at 4K (shown here at 1080p).
 - Up to 4K and beyond (render resolution up to 8x), the game's own 16:9, and Fill Window for ultrawide screens up
   to 32:9: more of the stage to the sides, menus and HUD kept in proportion
 - 120 fps frame interpolation, on by default (180 and 240 too; the game itself runs at 60)
-- An options menu inside the game, in Brawl's own style (F10, or Home on a controller): graphics, audio,
-  controls, gameplay, cheats, mods, online play and updates. No separate launcher: the game starts straight away
+- An options menu inside the game, in Brawl's own style (F10, Home on a controller, or OPTIONS on the title card):
+  graphics, audio, controls, gameplay, cheats, mods, online play and updates. No separate launcher: the game starts
+  straight away, and its title card has START, OPTIONS and ONLINE buttons for a controller, the mouse or a touch screen
 - Save states (F5 / F7, three slots), fast-forward (F8, 2x to 4x) and fast menus
 - Cheats: Gecko codes in Dolphin's format, switched on and off while you play; nine tested codes come with it
 - Every gamepad is a GameCube controller, with its buttons remappable in the game (Nintendo or by-position

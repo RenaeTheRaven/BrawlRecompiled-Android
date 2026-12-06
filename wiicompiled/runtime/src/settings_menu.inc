@@ -626,7 +626,8 @@ void PollMenuButton() {
         down = down || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE) ||
                (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK) && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START));
     }
-    if (down && !wasDown && !OnlineMenu::IsOpen() && !StartupScreenVisible()) SetTopBarVisible(!g_topBarVisible);
+    // On the title card too, once its buttons are up (the card stays under the menu).
+    if (down && !wasDown && !OnlineMenu::IsOpen() && (!StartupScreenVisible() || g_startupButtonsLive)) SetTopBarVisible(!g_topBarVisible);
     wasDown = down;
 }
 

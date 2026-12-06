@@ -206,6 +206,13 @@ bool g_bootShaderNotice = false;
 Clock::time_point g_bootShaderWaitStart{};
 constexpr uint32_t kBootShaderNoticeThreshold = 100;
 constexpr auto kBootShaderWaitLimit = std::chrono::minutes(3);
+// The title card's buttons (START, OPTIONS, ONLINE): the one focused, whether they were drawn last frame (they then take
+// the card's input, UpdateStartupPress the rest), frames the card has waited for a press, and frames left before the
+// card listens again after a menu over it closed (the press that closed it must not also choose on the card).
+int g_startupFocus = 0;
+bool g_startupButtonsLive = false;
+int g_startupShownFrames = 0;
+int g_startupMenuCooldown = 0;
 
 // Render heights: 1x is 480 lines in every aspect (DisplaySettings), the width follows the aspect.
 #ifdef __ANDROID__
@@ -1598,7 +1605,7 @@ void DrawStartupScreen() {
                 GameLayout::DrawText(list, view, small, u, 0.0f, cardY - 30.0f + bob, Fit(small, u, 17.0f), 0xD6D9E4FFu,
                                      0xB8BCCBFFu, 1.0f, 1, 1);
                 // How to reach the settings, along the card's bottom edge.
-                const auto hint = GameLayout::Utf16("F10 or Home = options   F5 / F7 = save / load state   F8 = fast-forward   F9 = online");
+                const auto hint = GameLayout::Utf16("F10 or Home = options   F9 = online   F5 / F7 = save / load state   F8 = fast-forward");
                 GameLayout::DrawText(list, view, small, hint, 0.0f, cardY - hh + 16.0f + bob, Fit(small, hint, 12.0f),
                                      0x8E93A6FFu, 0x8E93A6FFu, 1.0f, 1, 1);
             }
@@ -1623,7 +1630,8 @@ void DrawStartupScreen() {
                 // Press start: A on a GameCube controller (any gamepad's bottom face button), Enter on the keyboard
                 // pad, A or 2 on a Wii Remote (frame_input.cpp lifts the cover).
                 const float pop = 1.0f + 0.06f * std::sin(t * 5.0f), py = cardY - 82.0f + bob;
-                const auto press = GameLayout::Utf16("Press " + StartButtonName() + " to start!");
+                static constexpr const char* kPressFor[] = {" to start!", " for options", " to play online"};
+                const auto press = GameLayout::Utf16("Press " + StartButtonName() + kPressFor[std::clamp(g_startupFocus, 0, 2)]);
                 const float fs = Fit(*pmFont, press, 26.0f) * pop;
                 for (int j = 0; j < 12; ++j) {
                     const float a = j * 0.5236f;
@@ -1631,6 +1639,42 @@ void DrawStartupScreen() {
                                          0x0B0D16FFu, 0x0B0D16FFu, 1.0f, 1, 1);
                 }
                 GameLayout::DrawText(list, view, *pmFont, press, 0.0f, py, fs, 0xFFFFFFFFu, 0xFF8C28FFu, 1.0f, 1, 1);
+            }
+            // START, OPTIONS and ONLINE under the card, so a controller or a touch screen reaches the options (graphics)
+            // and online play before the game starts. Left / right and A (Enter) choose, as does a click or a tap; a
+            // click anywhere else on the screen starts, as it always did.
+            g_startupButtonsLive = shaderLine[0] == '\0';
+            if (g_startupButtonsLive) {
+                const bool menuUp = g_topBarVisible || OnlineMenu::IsOpen() || g_exitPromptOpen;
+                if (menuUp) g_startupMenuCooldown = 15;
+                else if (g_startupMenuCooldown > 0) --g_startupMenuCooldown;
+                const bool listening = !menuUp && g_startupMenuCooldown == 0 && g_startupShownFrames >= 90 &&
+                                       g_bootShadersReady.load(std::memory_order_acquire) &&
+                                       !g_strapInputAccepted.load(std::memory_order_acquire);
+                MenuKit::Canvas c{list, view, t};
+                const MenuKit::Nav nav = listening ? MenuKit::ReadNav() : MenuKit::Nav{};
+                if (nav.left) g_startupFocus = (g_startupFocus + 2) % 3;
+                if (nav.right) g_startupFocus = (g_startupFocus + 1) % 3;
+                static constexpr const char* kLabels[] = {"START", "OPTIONS", "ONLINE"};
+                constexpr float kY0 = -182.0f, kY1 = -148.0f;
+                int chosen = -1;
+                for (int i = 0; i < 3; ++i) {
+                    const float x0 = -255.0f + i * 175.0f;
+                    int focus = g_startupFocus;
+                    const bool hit = MenuKit::Button(c, i, focus, nav.confirm, x0, kY0, x0 + 160.0f, kY1, kLabels[i],
+                                                     i == 0 ? MenuKit::kOrange : 0x3A4670FFu, true, 20.0f);
+                    if (listening) g_startupFocus = focus;
+                    if (listening && hit && chosen < 0) chosen = i;
+                }
+                // A click or tap off the buttons (and off their row, so a near miss doesn't start the game) starts.
+                if (listening && chosen < 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    const float my = ImGui::GetIO().MousePos.y;
+                    if (my < c.P(0, kY1 + 12.0f).y || my > c.P(0, kY0 - 12.0f).y) chosen = 0;
+                }
+                if (chosen == 0) NotifyStrapInputAccepted();
+                if (chosen == 1) SetTopBarVisible(true);
+                if (chosen == 2) OnlineMenu::SetOpen(true);
+                if (chosen >= 0) g_startupFocus = 0;
             }
             // The Smash Ball in the top-left corner, turning slowly.
             {
@@ -1647,6 +1691,7 @@ void DrawStartupScreen() {
             startY = view.centerY + 200.0f * k;
             titleHeight = 0.0f;
         } else {
+            g_startupButtonsLive = false;
             ImGui::SetWindowFontScale(1.25f);
             const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
             startY = std::max(0.0f, viewport->Size.y * 0.3f);
@@ -1718,9 +1763,11 @@ std::string StartButtonName() {
 // The title card lifts on the start button (any gamepad's bottom face button or Start, the on-screen A or Start), Enter or Space, or a click,
 // once it has been up for a moment so the credits are seen. Wii Remotes lift it from frame_input.cpp.
 void UpdateStartupPress() {
-    static int shownFrames = 0;
     if (!g_bootShadersReady.load(std::memory_order_acquire) || g_strapInputAccepted.load(std::memory_order_acquire)) return;
-    if (++shownFrames < 90) return;
+    if (++g_startupShownFrames < 90) return;
+    // The card's buttons take its input once they are up (DrawStartupScreen); this is for the card without the game's
+    // fonts.
+    if (g_startupButtonsLive) return;
     bool pressed = false;
     int count = 0;
     SDL_JoystickID* ids = SDL_GetGamepads(&count);
