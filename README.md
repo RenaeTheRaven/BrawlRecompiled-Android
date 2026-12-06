@@ -24,8 +24,10 @@ issue and it will be.
   HUD and in the Moves list
 - External screens (USB-C, docks): the game starts on the external screen, with no companion; unplugged, it comes
   back to the device without restarting
-- Mods: Settings > Mods picks Auto, Vanilla Brawl or one SD card build (REX, Project+, Project+Ex, Brawl Minus,
-  Legacy XP); copy a build's Wii SD folder (e.g. `rex_`) into `Android/data/local.brawlrecompiled/files/SD`
+- Mods: Settings > Mods > Add a mod installs a build from its Wii download (a .zip, or the folder a .rar or .7z
+  was extracted to), and picks Auto, Vanilla Brawl or one SD card build (REX, Project+, Project+Ex, Brawl Minus,
+  Legacy XP). The app's folder (SD for mods, saves, settings) is in the Files app as "Brawl Recompiled".
+  See [Installing mods on Android](MODS-ANDROID.md)
 - Single-screen devices (AYN Odin, Retroid Pocket, phones) just run the game
 - Touch controls for phones and tablets: an on-screen GameCube controller (analog stick, A, B, X, Y, L, R, Z, a
   C-stick and Start). It shows while no controller is connected and hides when one is (Settings > Controls: Auto,
@@ -90,8 +92,14 @@ the build tools, so it can be shared.
 
 **Mods (REX, Project+ and more)**
 
-Copy a build's Wii SD folder (for REX, `rex_`) into `Android/data/local.brawlrecompiled/files/SD`, then choose it
-in **Settings > Mods** (Auto picks the first build found). Mods need no rebuild. On a dual-screen device the
+Step by step, with download links: **[Installing mods on Android](MODS-ANDROID.md)**.
+
+In **Settings > Mods**, tap **Add a mod…** and pick the build's Wii (console) download: its .zip, or for a .rar
+or .7z (REX's is one) the folder you extracted it to with a file manager. The app finds the build inside (the folder
+holding `RSBE01.GCT`, for REX `rex_`), copies it onto the virtual SD card and chooses it; the same menu switches
+between builds (Auto picks the first one found) and Vanilla Brawl. Mods need no rebuild. The SD card is the `SD`
+folder of the app's folder, which the system's Files app lists as **Brawl Recompiled** (Settings > Mods > Open in
+Files): costumes and stages for a build's `pf` folder can be copied in there. On a dual-screen device the
 companion reads the mod's BrawlEx fighter list, so REX's added fighters (Lyn, Sora, Elizabeth, Dragon King and the
 rest, about 110) appear by name on the HUD cards and in the Moves list. Their move lists aren't included; Brawl's
 own fighters keep theirs.
@@ -101,7 +109,7 @@ own fighters keep theirs.
 The device keeps the game's compiled code after a build. When an update only changes the app or its runtime, the
 launcher shows **Update the Game**, which links the game again in a few seconds. An update that changes how the game
 is translated or compiled asks for a full build again. (Coming from builder 0.5.3, which didn't keep the compiled
-code, the first update needs one full build.) Builder 0.5.4 to 0.5.8 is a relink only.
+code, the first update needs one full build.) Builder 0.5.4 to 0.5.9 is a relink only.
 
 ### Licenses
 
@@ -168,7 +176,9 @@ Rendered at 4K (shown here at 1080p).
 
 Brawl mods are installed the way they are on a Wii's SD card:
 
-- **The SD card** is the folder `Play\UserData\SD`. Copy a mod's SD card contents into it (for Project+: the
+- **The SD card** is the folder `Play\UserData\SD` (made at the game's first start; while it is empty the game
+  has no card). Options > Mods > Add a mod copies a build in from its extracted download, or copy a mod's SD card
+  contents into it yourself (for Project+: the
   `Project+`, `private` and `apps` folders from the Wii download). At start the game gets a FAT32 card
   (`UserData\Cache\sd_card.raw`, rebuilt only when the folder changes) whose files are read straight from that
   folder, so a mod takes no extra disk space; files the game writes to the card go back into the folder when it

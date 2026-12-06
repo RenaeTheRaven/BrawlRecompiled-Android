@@ -54,6 +54,18 @@
             android:theme="@style/GameTheme"
             android:configChanges="density|colorMode|touchscreen|mcc|mnc|layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation" />
 
+        <!-- The app's folder in the system's Files app and file pickers (mods go in its SD folder). -->
+        <provider
+            android:name=".AppFilesProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
         <!-- Imports a disc image and builds the game from it on the phone (the on-device builder). -->
         <service
             android:name=".BuildService"

@@ -221,8 +221,7 @@ final class SettingsMenu {
         final java.util.List<String> values = new java.util.ArrayList<>();
         final java.util.List<String> labels = new java.util.ArrayList<>();
         values.add("");
-        labels.add(builds.isEmpty() ? "Auto: no builds yet (copy a mod's Wii SD folder, such as rex_, into "
-                + "Android/data/" + activity.getPackageName() + "/files/SD)"
+        labels.add(builds.isEmpty() ? "Auto: no mods yet (Add a mod, below)"
                 : "Auto: the first build (" + AppFiles.modBuildLabel(builds.get(0)) + ")");
         values.add("vanilla");
         labels.add("Vanilla Brawl (no mods)");
@@ -246,7 +245,42 @@ final class SettingsMenu {
                     dialog.dismiss();
                     showMain();
                 })
+                .setPositiveButton("Add a mod…", (dialog, which) -> showAddMod())
+                .setNeutralButton("Open in Files", (dialog, which) -> openModsFolder())
                 .setNegativeButton("Back", (dialog, which) -> showMain())
                 .show();
+    }
+
+    /** A mod's Wii (console) download: its .zip, or the folder it was extracted to. Copied onto the SD card. */
+    private void showAddMod() {
+        if (!(activity instanceof LauncherActivity)) return;
+        final String[] items = {"From a .zip", "From an extracted folder (for .rar and .7z downloads)"};
+        new AlertDialog.Builder(activity)
+                .setTitle("Add a mod")
+                .setItems(items, (dialog, which) -> ((LauncherActivity) activity).pickMod(which == 0))
+                .setNegativeButton("Back", (dialog, which) -> showModsMenu())
+                .show();
+    }
+
+    /** The app's folder in the system's Files app (listed there as "Brawl Recompiled"); mods go in its SD folder. */
+    private void openModsFolder() {
+        AppFiles.modsDir(activity);
+        final String authority = activity.getPackageName() + AppFilesProvider.AUTHORITY_SUFFIX;
+        // Files opens a provider's root, not a folder inside it.
+        final android.net.Uri root = android.provider.DocumentsContract.buildRootUri(authority, AppFilesProvider.ROOT);
+        final android.content.Intent view = new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(root, android.provider.DocumentsContract.Root.MIME_TYPE_ITEM)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try {
+            activity.startActivity(view);
+        } catch (android.content.ActivityNotFoundException e) {
+            new AlertDialog.Builder(activity)
+                    .setTitle("Mods folder")
+                    .setMessage("Open the Files app: the app's folder is listed there as \"Brawl Recompiled\". "
+                            + "Mods go in its SD folder.")
+                    .setPositiveButton("OK", null)
+                    .show();
+        }
     }
 }

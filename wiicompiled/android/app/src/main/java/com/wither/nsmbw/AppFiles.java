@@ -39,6 +39,14 @@ final class AppFiles {
 
     static File gameDir(Context context) { return new File(dataDir(context), "game"); }
 
+    /** The virtual SD card's folder, where mods go. Made here so it is there to copy mods into. */
+    static File modsDir(Context context) {
+        final File dir = new File(dataDir(context), "SD");
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        return dir;
+    }
+
     static File runtimeDir(Context context) { return new File(context.getFilesDir(), "runtime"); }
 
     /** An extracted disc: sys/main.dol and the files/ tree. */
@@ -193,7 +201,7 @@ final class AppFiles {
      */
     static java.util.List<String> modBuilds(Context context) {
         final java.util.List<String> builds = new java.util.ArrayList<>();
-        final File sd = new File(dataDir(context), "SD");
+        final File sd = modsDir(context);
         final File[] top = sd.listFiles(File::isDirectory);
         if (top == null) return builds;
         java.util.Arrays.sort(top);

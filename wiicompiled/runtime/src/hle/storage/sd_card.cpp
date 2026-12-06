@@ -567,17 +567,20 @@ bool OpenLocked() {
     g_tried = true;
     // Online (deterministic mode) a vanilla game has no card at all, so an empty SD folder on one player's PC and none
     // on another's can't make their games differ.
+    const fs::path userData = RuntimeConfigFile::ApplicationDataDirectory();
+    std::error_code ec;
+    // The folder mods are copied into always exists, so players find it; while it is empty there is no card, as when
+    // it didn't exist.
+    fs::create_directories(userData / "SD", ec);
     if (RuntimeConfigFile::ModsVanilla() || (DetClock::Enabled() && Gecko::BuildIdentity() == "vanilla")) {
         RT_LOGF(RT_TAG_NAND, "[sd] vanilla (no mods) chosen: no SD card\n");
         return false;
     }
-    const fs::path userData = RuntimeConfigFile::ApplicationDataDirectory();
-    std::error_code ec;
-    if (fs::is_directory(userData / "SD", ec)) {
+    const Manifest current = fs::is_directory(userData / "SD", ec) ? ScanFolder(userData / "SD") : Manifest{};
+    if (!current.empty()) {
         g_folder = userData / "SD";
         g_imagePath = userData / "Cache" / "sd_card.raw";
         fs::remove(fs::path(g_imagePath).concat(".fat32.manifest"), ec);  // a full-copy card from before 0.5.1: rebuilt
-        const Manifest current = ScanFolder(g_folder);
         const Manifest built = ReadManifest();
         const bool haveExtents = ReadExtents();
         if (!fs::exists(g_imagePath, ec) || built != current || !haveExtents) {

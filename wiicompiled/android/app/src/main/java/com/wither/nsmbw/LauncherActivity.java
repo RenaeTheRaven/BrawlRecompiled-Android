@@ -46,6 +46,8 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_IMPORT = 1;
     private static final int REQUEST_ZIP = 2;
     private static final int REQUEST_IMAGE = 3;
+    private static final int REQUEST_MOD_FOLDER = 4;
+    private static final int REQUEST_MOD_ZIP = 5;
     /** Set by GameActivity.restartForSession: open the game again once its old process is gone. */
     static final String EXTRA_RESTART_GAME = "restartGame";
     /** Set by the game's "Start Menu": show this screen even with Skip Start Menu on. */
@@ -77,6 +79,7 @@ public final class LauncherActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         settings = new AppSettings(this);
+        AppFiles.modsDir(this);
         // Skip Start Menu: straight into the game, unless the game sent the player here or is
         // restarting itself into a LAN session.
         final Intent launch = getIntent();
@@ -433,6 +436,10 @@ public final class LauncherActivity extends Activity {
             runImport(progress -> copyGame(uri, progress));
         } else if (requestCode == REQUEST_ZIP) {
             runImport(progress -> copyZip(uri, progress));
+        } else if (requestCode == REQUEST_MOD_FOLDER) {
+            runImport("Adding a mod", "Looking for the mod…", progress -> copyModFolder(uri, progress));
+        } else if (requestCode == REQUEST_MOD_ZIP) {
+            runImport("Adding a mod", "Unpacking the mod…", progress -> copyModZip(uri, progress));
         }
     }
 
@@ -448,16 +455,18 @@ public final class LauncherActivity extends Activity {
         Entry(String id, String name, boolean directory) { this.id = id; this.name = name; this.directory = directory; }
     }
 
-    private void runImport(ImportJob job) {
+    private void runImport(ImportJob job) { runImport("Importing game data", "Looking at the game files…", job); }
+
+    private void runImport(String title, String first, ImportJob job) {
         final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        final TextView label = text("Looking at the game files…", 14);
+        final TextView label = text(first, 14);
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24), dp(16), dp(24), dp(8));
         box.addView(bar);
         box.addView(label);
         final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Importing game data").setView(box).setCancelable(false).show();
+                .setTitle(title).setView(box).setCancelable(false).show();
 
         new Thread(() -> {
             String result;
@@ -472,6 +481,7 @@ public final class LauncherActivity extends Activity {
                 }));
             } catch (Exception e) {
                 AppFiles.deleteRecursively(stagingDir());
+                AppFiles.deleteRecursively(modStagingDir());
                 result = "Import failed: " + e.getMessage() + "\n\nNothing was changed.";
             }
             final String message = result;
@@ -688,6 +698,186 @@ public final class LauncherActivity extends Activity {
             }
         }
         return entries;
+    }
+
+    // --- mods ----------------------------------------------------------------------------------
+    // A mod's Wii download goes onto the SD card as its build folder: the shallowest folder holding RSBE01.GCT
+    // (rex_, Project+, P+Ex...), as the game's own "Add a mod" does on a PC. Files already there are replaced and
+    // others kept, so costumes added to a build's pf folder stay.
+
+    /** Settings > Mods > Add a mod: a .zip of the mod's Wii download, or the folder it was extracted to. */
+    void pickMod(boolean zip) {
+        if (!zip) {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_MOD_FOLDER);
+            return;
+        }
+        final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                new String[] {"application/zip", "application/x-zip-compressed", "application/x-zip"});
+        startActivityForResult(intent, REQUEST_MOD_ZIP);
+    }
+
+    private static final String NO_BUILD = "No Wii SD card build in there (no RSBE01.GCT). Use the mod's Wii "
+            + "(console) download. A .rar or .7z must be extracted first, with a file manager that can, and the "
+            + "extracted folder picked here.";
+
+    private File modStagingDir() { return new File(AppFiles.dataDir(this), "mod.importing"); }
+
+    private String copyModFolder(Uri tree, Progress progress) throws IOException {
+        final ContentResolver resolver = getContentResolver();
+        final String rootId = DocumentsContract.getTreeDocumentId(tree);
+        // Breadth first, so the shallowest build wins.
+        List<Entry> level = new ArrayList<>();
+        level.add(new Entry(rootId, treeName(resolver, tree, rootId), true));
+        Entry build = null;
+        for (int depth = 0; depth < 5 && build == null && !level.isEmpty(); ++depth) {
+            final List<Entry> next = new ArrayList<>();
+            for (Entry dir : level) {
+                for (Entry e : list(resolver, tree, dir.id)) {
+                    if (!e.directory && e.name.equalsIgnoreCase("RSBE01.GCT") && build == null) build = dir;
+                    if (e.directory && !e.name.equals("__MACOSX")) next.add(e);
+                }
+            }
+            level = next;
+        }
+        if (build == null) return NO_BUILD + "\n\nNothing was changed.";
+        final List<String[]> files = new ArrayList<>();
+        collect(resolver, tree, build.id, "", files);
+        final File target = new File(AppFiles.modsDir(this), build.name);
+        for (int i = 0; i < files.size(); ++i) {
+            final File out = new File(target, files.get(i)[1]);
+            final File parent = out.getParentFile();
+            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("cannot create " + parent);
+            final Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, files.get(i)[0]);
+            try (InputStream in = resolver.openInputStream(document); OutputStream o = new FileOutputStream(out)) {
+                if (in == null) throw new IOException("cannot read " + files.get(i)[1]);
+                AppFiles.copy(in, o);
+            }
+            progress.update(i + 1, files.size(), (i + 1) + " of " + files.size() + " files");
+        }
+        return modAdded(build.name, files.size());
+    }
+
+    private String copyModZip(Uri zip, Progress progress) throws IOException {
+        final long size = documentSize(zip);
+        final File staging = modStagingDir();
+        AppFiles.deleteRecursively(staging);
+        if (!staging.mkdirs()) throw new IOException("cannot create " + staging);
+        final String stagingPath = staging.getCanonicalPath() + File.separator;
+        try (InputStream raw = getContentResolver().openInputStream(zip)) {
+            if (raw == null) throw new IOException("cannot read the zip");
+            final CountingInputStream counted = new CountingInputStream(new BufferedInputStream(raw, 1 << 16));
+            try (ZipInputStream in = new ZipInputStream(counted)) {
+                ZipEntry entry;
+                int count = 0;
+                while ((entry = in.getNextEntry()) != null) {
+                    final String name = entry.getName().replace('\\', '/');
+                    final File target = new File(staging, name);
+                    if (!target.getCanonicalPath().startsWith(stagingPath)) {
+                        throw new IOException("the zip holds a path outside its folder: " + name);
+                    }
+                    if (entry.isDirectory() || name.endsWith("/")) {
+                        if (!target.isDirectory() && !target.mkdirs()) throw new IOException("cannot create " + target);
+                        continue;
+                    }
+                    final File parent = target.getParentFile();
+                    if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("cannot create " + parent);
+                    try (OutputStream out = new FileOutputStream(target)) {
+                        AppFiles.copy(in, out);
+                    }
+                    ++count;
+                    if (size > 0) {
+                        final int permille = (int) Math.min(1000, counted.count * 1000 / size);
+                        progress.update(permille, 1000, String.format(Locale.ROOT, "%d of %d MB",
+                                counted.count >> 20, size >> 20));
+                    } else {
+                        progress.update(0, 0, count + " files");
+                    }
+                }
+            }
+        }
+        File build = null;
+        List<File> level = new ArrayList<>();
+        level.add(staging);
+        for (int depth = 0; depth < 5 && build == null && !level.isEmpty(); ++depth) {
+            final List<File> next = new ArrayList<>();
+            for (File dir : level) {
+                final File[] children = dir.listFiles();
+                if (children == null) continue;
+                java.util.Arrays.sort(children);
+                for (File c : children) {
+                    if (c.isFile() && c.getName().equalsIgnoreCase("RSBE01.GCT") && build == null) build = dir;
+                    if (c.isDirectory() && !c.getName().equals("__MACOSX")) next.add(c);
+                }
+            }
+            level = next;
+        }
+        // The codes at the top of the zip: the build is named after the zip.
+        if (build != null && build.equals(staging)) {
+            String name = new File(zip.getLastPathSegment() == null ? "mod" : zip.getLastPathSegment()).getName();
+            final String display = displayName(zip);
+            if (display != null) name = display;
+            if (name.toLowerCase(Locale.ROOT).endsWith(".zip")) name = name.substring(0, name.length() - 4);
+            final File renamed = new File(staging.getParentFile(), "mod.importing.top");
+            AppFiles.deleteRecursively(renamed);
+            if (!staging.renameTo(renamed)) throw new IOException("cannot move the mod into place");
+            final File holder = new File(staging, name.replace('/', '_').replace(':', '_'));
+            if (!staging.mkdirs() || !renamed.renameTo(holder)) throw new IOException("cannot move the mod into place");
+            build = holder;
+        }
+        if (build == null) {
+            AppFiles.deleteRecursively(staging);
+            return NO_BUILD + "\n\nNothing was changed.";
+        }
+        final int moved = moveInto(build, new File(AppFiles.modsDir(this), build.getName()));
+        AppFiles.deleteRecursively(staging);
+        return modAdded(build.getName(), moved);
+    }
+
+    /** Moves every file under `from` to the same place under `to`, replacing files already there. */
+    private static int moveInto(File from, File to) throws IOException {
+        int moved = 0;
+        final File[] children = from.listFiles();
+        if (children == null) return 0;
+        if (!to.isDirectory() && !to.mkdirs()) throw new IOException("cannot create " + to);
+        for (File c : children) {
+            final File target = new File(to, c.getName());
+            if (c.isDirectory()) {
+                moved += moveInto(c, target);
+            } else {
+                if (target.exists() && !target.delete()) throw new IOException("cannot replace " + target);
+                if (!c.renameTo(target)) throw new IOException("cannot move " + c.getName());
+                ++moved;
+            }
+        }
+        return moved;
+    }
+
+    private String modAdded(String name, int files) throws IOException {
+        AppFiles.setModBuild(this, name);
+        return "Added " + AppFiles.modBuildLabel(name) + " (" + files + " files) to the SD card, and chose it in "
+                + "Settings > Mods. Tap Play to start it.";
+    }
+
+    private String treeName(ContentResolver resolver, Uri tree, String id) {
+        try (Cursor c = resolver.query(DocumentsContract.buildDocumentUriUsingTree(tree, id),
+                new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (RuntimeException ignored) {
+            // no name: a neutral one
+        }
+        return "mod";
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+        } catch (RuntimeException ignored) {
+            // no name
+        }
+        return null;
     }
 
     // --- views ---------------------------------------------------------------------------------

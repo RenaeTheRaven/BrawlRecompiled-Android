@@ -373,6 +373,21 @@ void AddMod(std::filesystem::path source) {
     g_menu.modCopy = -1;
 }
 
+// A build's name as players know it, from its usual SD card folder (the launcher's Mods list names them the same way).
+// The menu font has no underscore, so other folders show theirs as spaces.
+std::string ModBuildLabel(const std::string& folder) {
+    std::string key = folder;
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (key == "rex_") return "Super Smash REX";
+    if (key == "project+") return "Project+";
+    if (key == "p+ex") return "Project+Ex";
+    if (key == "minusery") return "Brawl Minus";
+    if (key == "legacyxp") return "Legacy XP";
+    std::string label = folder;
+    std::replace(label.begin(), label.end(), '_', ' ');
+    return label;
+}
+
 void ModRows(std::vector<MenuRow>& rows) {
     const auto builds = SdBuilds();
     std::vector<std::string> choices{"", "vanilla"};
@@ -380,12 +395,20 @@ void ModRows(std::vector<MenuRow>& rows) {
     const std::string chosen = RuntimeConfigFile::ModsSdCodes();
     int index = 0;
     for (size_t i = 0; i < choices.size(); ++i) if (choices[i] == chosen) index = static_cast<int>(i);
-    const std::string value = index == 0 ? "FIRST ON THE CARD" : index == 1 ? "VANILLA BRAWL" : choices[static_cast<size_t>(index)];
+    const std::string value = index == 0 ? "FIRST ON THE CARD" : index == 1 ? "VANILLA BRAWL" : ModBuildLabel(choices[static_cast<size_t>(index)]);
     rows.push_back({"Build to play", value, "Which mod's codes load (REX, Project+...). Takes effect after a restart.",
                     [choices, index](int step) {
                         RuntimeConfigFile::SetModsSdCodes(choices[static_cast<size_t>(Cycle(index, step, static_cast<int>(choices.size())))]);
                         g_menu.restartNeeded = true;
                     }});
+#ifdef __ANDROID__
+    // Android can't pick folders or open them from here (SDL): the launcher adds mods and opens the SD folder.
+    rows.push_back({"Add a mod", "IN THE LAUNCHER",
+                    "Quit to the launcher: Settings > Mods > Add a mod takes a mod's .zip or extracted folder. "
+                    "The SD folder is also in the Files app, under Brawl Recompiled.",
+                    [](int) {}});
+    return;
+#endif
     const int copying = g_menu.modCopy.load();
     rows.push_back({"Add a mod", copying >= 0 ? "COPYING " + std::to_string(copying) : "CHOOSE FOLDER",
                     g_menu.modResult.empty() ? "Pick the folder a mod's Wii download was extracted to. It goes onto the SD card."
