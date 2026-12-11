@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Brawl Recompiled
+Comment=Super Smash Bros. Brawl, recompiled to run natively (needs your own disc)
+Exec=AppRun
+Icon=brawl-recompiled
+Categories=Game;
+Terminal=false

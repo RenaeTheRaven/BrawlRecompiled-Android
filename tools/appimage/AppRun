@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Brawl Recompiled AppImage entry point. Saves, settings, mods (UserData/SD) and logs live in
+# ~/.local/share/BrawlRecompiled/WiiCompiled; the game's files are read from your own extracted disc.
+set -uo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+engine=$here/usr/lib/brawl-recompiled
+home_dir=${XDG_DATA_HOME:-$HOME/.local/share}/BrawlRecompiled
+data=$home_dir/WiiCompiled
+config=$data/Config.toml
+mkdir -p "$data/SD"
+
+# Shown in a window when there is a desktop, else on the terminal.
+say() {
+    if command -v kdialog >/dev/null && [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then kdialog --title "Brawl Recompiled" --msgbox "$1"
+    elif command -v zenity >/dev/null && [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then zenity --info --title "Brawl Recompiled" --text "$1"
+    else echo "$1" >&2; fi
+}
+pick_folder() {
+    if command -v kdialog >/dev/null; then kdialog --title "$1" --getexistingdirectory "$HOME"
+    elif command -v zenity >/dev/null; then zenity --file-selection --directory --title "$1"
+    else return 1; fi
+}
+# A Brawl DATA folder (Dolphin's Extract Entire Disc), or the folder that holds one.
+data_root() {
+    [[ -f $1/sys/main.dol && -d $1/files ]] && { echo "$1"; return; }
+    [[ -f $1/DATA/sys/main.dol && -d $1/DATA/files ]] && { echo "$1/DATA"; return; }
+    return 1
+}
+configured_root() {
+    [[ -f $config ]] || return 1
+    sed -nE "s/^[[:space:]]*dvd_root[[:space:]]*=[[:space:]]*['\"](.*)['\"][[:space:]]*$/\1/p" "$config" | tail -1
+}
+set_root() {
+    local line="dvd_root = '$1'"
+    if [[ ! -f $config ]]; then
+        printf '[paths]\n%s\n' "$line" >"$config"
+    elif grep -q '^\[paths\]' "$config"; then
+        sed -i -E "/^[[:space:]]*dvd_root[[:space:]]*=/d" "$config"
+        sed -i "s|^\[paths\]\$|[paths]\n$line|" "$config"
+    else
+        printf '\n[paths]\n%s\n' "$line" >>"$config"
+    fi
+}
+
+root=$(configured_root || true)
+if [[ -z $root ]] || ! data_root "$root" >/dev/null; then
+    # BRAWL_DVD_ROOT, or a DATA folder copied beside the saves (handy in Steam Deck's Game Mode, which can't
+    # show the folder picker), or ask.
+    root=""
+    for c in "${BRAWL_DVD_ROOT:-}" "$home_dir/DATA" "$home_dir"; do
+        [[ -n $c ]] && root=$(data_root "$c") && break
+    done
+    if [[ -z $root ]]; then
+        say "Pick your own Super Smash Bros. Brawl (USA, RSBE01): the folder Dolphin's \"Extract Entire Disc\" makes (DATA, or the folder that holds it).
+
+In Steam Deck's Game Mode, copy that DATA folder to $home_dir/DATA instead."
+        chosen=$(pick_folder "Super Smash Bros. Brawl DATA folder") || exit 1
+        root=$(data_root "$chosen") || { say "That folder has no sys/main.dol and files/: it isn't an extracted Brawl disc."; exit 1; }
+    fi
+    [[ $root == *"'"* ]] && { say "The game folder's path can't contain a ' character: $root"; exit 1; }
+    set_root "$root"
+fi
+
+# The shipped cheat list: the game adds codes the player's own list doesn't have yet (gecko.cpp looks beside
+# the data folder's parent).
+cp -f "$engine/default-cheats.ini" "$home_dir/default-cheats.ini" 2>/dev/null
+
+# The engine keeps its data in $XDG_DATA_HOME/WiiCompiled, and reads startup/ art from the working folder.
+export XDG_DATA_HOME=$home_dir
+export LD_LIBRARY_PATH=$engine${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+cd "$engine" || exit 1
+# Not exec: online play restarts the engine in place (netplay_start.cpp), and that closes every inherited
+# descriptor, including the AppImage runtime's keep-alive pipe. This shell keeps its copy open, so the
+# AppImage stays mounted across the restart.
+"$engine/brawl-engine" "$@"

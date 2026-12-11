@@ -70,8 +70,8 @@ the build tools, so it can be shared.
 
 **What you need**
 
-- An arm64 device with Android 11+ and Vulkan, and plenty of RAM: the translator alone uses about 6 GB (tested on a
-  16 GB AYN Thor; 8 GB devices may not make it)
+- An arm64 device with Android 11+ and Vulkan. The build uses one worker on devices reporting 8 GB of RAM or less
+  to reduce memory pressure; builds on those devices take longer. Close other apps before starting.
 - About 12 GB free during the build (8 for the game files, 3 to 4 for the build). About 0.5 GB of the build is kept
   afterwards so that app updates take seconds (see below)
 - Your own **USA Super Smash Bros. Brawl (RSBE01)** as a `.wbfs` (split: the `.wbfs` and its `.wbf1`), a plain
@@ -86,8 +86,9 @@ the build tools, so it can be shared.
    **Import from Extracted Game Data Folder…** / **Import Game Data Zip…** for a Dolphin extract. The app reads the
    disc and checks the game.
 3. Tap **Build the Game**. The app links the game's modules, translates its code, compiles about 600 files and
-   links the game: about 40 to 50 minutes on the AYN Thor. Keep it charging. You can use other apps meanwhile, and
-   a build that gets stopped carries on where it left off.
+   links the game: about 40 to 50 minutes on the AYN Thor. Keep it charging. You can leave the app while it builds;
+   a build that gets stopped carries on where it left off. **Export Logs…** saves build, runtime and crash
+   diagnostics as a ZIP. Crash reports are also kept in the app's **Brawl Recompiled > Logs** folder in Files.
 4. When it says the game is built, tap **Play**.
 
 **Mods (REX, Project+ and more)**

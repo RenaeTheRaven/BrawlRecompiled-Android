@@ -28,6 +28,7 @@ Code.pul
 /native-build/
 /native-build-macos/
 /android-build/
+/linux-build/
 /local-products/
 /dist/
 /out/

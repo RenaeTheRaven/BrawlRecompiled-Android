@@ -86,6 +86,7 @@ public final class GameActivity extends SDLActivity
             Log.e(TAG, "could not prepare the game's files", e);
             Toast.makeText(this, "Could not prepare the game's files: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+        AppDiagnostics.markGameStarted(this);
         super.onCreate(savedInstanceState);
         final android.hardware.display.DisplayManager displays =
                 getSystemService(android.hardware.display.DisplayManager.class);
@@ -407,6 +408,7 @@ public final class GameActivity extends SDLActivity
         final android.hardware.display.DisplayManager displays =
                 getSystemService(android.hardware.display.DisplayManager.class);
         if (displays != null) displays.unregisterDisplayListener(displayListener);
+        if (isFinishing()) AppDiagnostics.markGameFinished(this);
         super.onDestroy();
         if (isFinishing()) {
             // The runtime starts once per process; the next start must get a fresh one.

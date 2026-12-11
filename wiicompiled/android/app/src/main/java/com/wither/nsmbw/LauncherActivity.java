@@ -24,6 +24,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -32,10 +33,13 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import java.util.zip.ZipInputStream;
 
 /**
@@ -48,6 +52,7 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_IMAGE = 3;
     private static final int REQUEST_MOD_FOLDER = 4;
     private static final int REQUEST_MOD_ZIP = 5;
+    private static final int REQUEST_EXPORT_LOGS = 6;
     /** Set by GameActivity.restartForSession: open the game again once its old process is gone. */
     static final String EXTRA_RESTART_GAME = "restartGame";
     /** Set by the game's "Start Menu": show this screen even with Skip Start Menu on. */
@@ -169,6 +174,10 @@ public final class LauncherActivity extends Activity {
         settingsButton.setOnClickListener(v -> SettingsMenu.show(this));
         column.addView(settingsButton);
 
+        final Button exportLogs = button("Export Logs…");
+        exportLogs.setOnClickListener(v -> pickLogExport());
+        column.addView(exportLogs);
+
         final Button devices = button("Tailscale & LAN Devices");
         devices.setOnClickListener(v -> DevicesDialog.show(this));
         column.addView(devices);
@@ -230,6 +239,64 @@ public final class LauncherActivity extends Activity {
         restartGameIfAsked(intent);
     }
 
+    private void pickLogExport() {
+        final String name = "brawl-recompiled-logs-"
+                + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(new Date()) + ".zip";
+        final Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, name);
+        startActivityForResult(intent, REQUEST_EXPORT_LOGS);
+    }
+
+    /** Saves a small diagnostics archive through Android's file picker, so the player chooses Downloads or sharing. */
+    private void exportLogs(Uri target) {
+        Toast.makeText(this, "Preparing logs…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                OutputStream raw = getContentResolver().openOutputStream(target);
+                if (raw == null) throw new IOException("could not open the selected file");
+                try (ZipOutputStream zip = new ZipOutputStream(raw)) {
+                    zip.putNextEntry(new ZipEntry("diagnostics.txt"));
+                    zip.write((AppDiagnostics.deviceInfo(this) + "\nCollected: " + new Date() + "\n")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    zip.closeEntry();
+                    final File builderLog = com.wither.nsmbw.build.DeviceBuilder.logFile(this);
+                    if (builderLog.isFile()) addLogFile(zip, builderLog, "builder/build.log");
+                    final File runtimeLogs = new File(AppFiles.dataDir(this), "Logs");
+                    if (runtimeLogs.isDirectory()) addLogTree(zip, runtimeLogs, runtimeLogs, "runtime/");
+                }
+                runOnUiThread(() -> Toast.makeText(this, "Logs saved. You can find the ZIP where you chose to save it.", Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> new AlertDialog.Builder(this).setMessage("Could not export logs: " + e.getMessage())
+                        .setPositiveButton("OK", null).show());
+            }
+        }, "export-logs").start();
+    }
+
+    private static void addLogFile(ZipOutputStream zip, File file, String name) throws IOException {
+        zip.putNextEntry(new ZipEntry(name));
+        try (InputStream in = new BufferedInputStream(new java.io.FileInputStream(file))) {
+            byte[] buffer = new byte[16 * 1024];
+            int n;
+            while ((n = in.read(buffer)) >= 0) if (n > 0) zip.write(buffer, 0, n);
+        }
+        zip.closeEntry();
+    }
+
+    private static void addLogTree(ZipOutputStream zip, File root, File current, String prefix) throws IOException {
+        final File[] children = current.listFiles();
+        if (children == null) return;
+        java.util.Arrays.sort(children);
+        for (File child : children) {
+            if (child.isDirectory()) addLogTree(zip, root, child, prefix);
+            else if (child.isFile()) {
+                String relative = root.toPath().relativize(child.toPath()).toString().replace(File.separatorChar, '/');
+                addLogFile(zip, child, prefix + relative);
+            }
+        }
+    }
+
     /** Network play: the game asked to be started again into a LAN session. */
     private void restartGameIfAsked(Intent intent) {
         if (intent == null || !intent.getBooleanExtra(EXTRA_RESTART_GAME, false)) {
@@ -243,6 +310,7 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        AppDiagnostics.recoverInterruptedSessions(this);
         refresh();
         main.post(buildPoll);
     }
@@ -416,6 +484,10 @@ public final class LauncherActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        if (requestCode == REQUEST_EXPORT_LOGS) {
+            if (data.getData() != null) exportLogs(data.getData());
             return;
         }
         if (requestCode == REQUEST_IMAGE) {

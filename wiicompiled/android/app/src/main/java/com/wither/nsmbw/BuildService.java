@@ -95,6 +95,7 @@ public final class BuildService extends Service {
         final ClipData clip = intent != null ? intent.getClipData() : null;
         if (clip != null) for (int i = 0; i < clip.getItemCount(); ++i) image.add(clip.getItemAt(i).getUri());
         final boolean build = intent != null && intent.getBooleanExtra(EXTRA_BUILD, false);
+        if (build) AppDiagnostics.markBuildStarted(this);
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "brawl:build");
         wake.acquire(6 * 60 * 60 * 1000L);
         new Thread(() -> work(image, build), "build").start();
@@ -146,8 +147,13 @@ public final class BuildService extends Service {
             error = "Stopped. Start the build again to carry on where it stopped.";
         } catch (Exception e) {
             error = cancelled ? "Stopped. Start the build again to carry on where it stopped." : e.getMessage();
+            if (build && !cancelled) AppDiagnostics.saveCrash("The on-device build failed", e);
+        } catch (OutOfMemoryError e) {
+            AppDiagnostics.saveCrash("The on-device build ran out of memory", e);
+            error = "The build ran out of memory. Restart the phone, close other apps, then start the build again; completed files are kept.";
         } finally {
             builder = null;
+            AppDiagnostics.markBuildFinished(this);
         }
         STATUS.result = result;
         STATUS.error = error;

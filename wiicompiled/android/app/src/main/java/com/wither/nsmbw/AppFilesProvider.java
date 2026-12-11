@@ -74,7 +74,7 @@ public final class AppFilesProvider extends DocumentsProvider {
                 .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_SUPPORTS_IS_CHILD | Root.FLAG_LOCAL_ONLY)
                 .add(Root.COLUMN_ICON, R.mipmap.ic_launcher)
                 .add(Root.COLUMN_TITLE, getContext().getString(R.string.app_name))
-                .add(Root.COLUMN_SUMMARY, "Mods (SD), saves and settings")
+                .add(Root.COLUMN_SUMMARY, "Mods (SD), saves, settings and crash logs")
                 .add(Root.COLUMN_DOCUMENT_ID, rootDocumentId())
                 .add(Root.COLUMN_AVAILABLE_BYTES, base().getFreeSpace());
         return result;

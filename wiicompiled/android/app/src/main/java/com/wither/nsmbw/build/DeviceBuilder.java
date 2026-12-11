@@ -137,7 +137,20 @@ public final class DeviceBuilder {
         final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
         am.getMemoryInfo(mi);
         final long gb = mi.totalMem >> 30;
-        final int byRam = (int) Math.max(1, (gb - 3) * 2 / 3);
+        // A clang process can use around 1.5 GB, and Android's per-app limit is lower than
+        // physical RAM. In particular, 8 GB phones must compile serially to leave room for
+        // Android, the app and the translator. Keep the larger-device parallelism conservative.
+        final int byRam = am.isLowRamDevice() || gb <= 8 ? 1 : gb <= 12 ? 2 : 3;
+        return Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), byRam));
+    }
+
+    /** Translator workers also hold large generated-code structures; do not size them by CPU count alone. */
+    private static int translationThreads(Context context) {
+        final ActivityManager am = context.getSystemService(ActivityManager.class);
+        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        final long gb = mi.totalMem >> 30;
+        final int byRam = am.isLowRamDevice() || gb <= 8 ? 1 : gb <= 12 ? 2 : 4;
         return Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), byRam));
     }
 
@@ -243,13 +256,14 @@ public final class DeviceBuilder {
         step(2);
         final File translated = new File(generated, ".done");
         if (!translated.isFile()) {
+            logLine("translator threads: " + translationThreads(context));
             final File wc = new File(kit, "wc");
             final String project = "projects/brawl/recomp.yml";
             translate(wc, "translate-recursive", "0x8000403C", "--project", project,
                     "--outdir", "generated/functions", "--output-metadata", "generated/base_translation_output.json",
                     "--production-source-bundle", "generated/base_translation_sources.bin", "--no-function-files",
                     "--no-state-free-abi", "--data-in-text", "projects/brawl/resident_data_ranges.txt", "--prune-stale",
-                    "--threads", String.valueOf(Runtime.getRuntime().availableProcessors()));
+                    "--threads", String.valueOf(translationThreads(context)));
             translate(wc, "generate-data-init", "--project", project);
             translate(wc, "emit-build-shards", "--project", project,
                     "--base-metadata", "generated/base_translation_output.json",
