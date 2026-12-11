@@ -110,7 +110,7 @@ own fighters keep theirs.
 The device keeps the game's compiled code after a build. When an update only changes the app or its runtime, the
 launcher shows **Update the Game**, which links the game again in a few seconds. An update that changes how the game
 is translated or compiled asks for a full build again. (Coming from builder 0.5.3, which didn't keep the compiled
-code, the first update needs one full build.) Builder 0.5.4 to 0.5.9 is a relink only.
+code, the first update needs one full build.) Builder 0.5.4 to 0.5.10 is a relink only.
 
 ### Licenses
 
