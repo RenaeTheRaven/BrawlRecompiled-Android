@@ -22,7 +22,7 @@ Save it to your device (your Downloads folder is fine).
 
 ## 2. If it is a .rar or .7z, extract it first
 
-A **.zip** can be used as it is: skip to step 3.
+A **.zip** or a FAT16/FAT32 **.raw** SD card image can be used as it is: skip to step 3.
 
 A **.rar** or **.7z** (REX is a .rar) has to be extracted first, with a file manager app that can open them (for
 example ZArchiver or RAR from the Play Store): open the file, choose **Extract**, and remember the folder it makes.
@@ -32,7 +32,7 @@ Keep the whole extracted folder; the app finds the part it needs inside.
 
 1. Open **Brawl Recompiled** and tap **Settings**, then **Mods**.
 2. Tap **Add a mod…**.
-3. Choose **From a .zip** and pick the zip, or **From an extracted folder** and pick the folder you extracted
+3. Choose **From a .zip** and pick the zip, **From a .raw SD card image** and pick a local image, or **From an extracted folder** and pick the folder you extracted
    (tap **Use this folder**, then **Allow**).
 4. Wait for the copy to finish. The app says **"Added … to the SD card, and chose it"**.
 5. Tap **Play**. The game starts with the mod.

@@ -53,6 +53,7 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_MOD_FOLDER = 4;
     private static final int REQUEST_MOD_ZIP = 5;
     private static final int REQUEST_EXPORT_LOGS = 6;
+    private static final int REQUEST_MOD_RAW = 7;
     /** Set by GameActivity.restartForSession: open the game again once its old process is gone. */
     static final String EXTRA_RESTART_GAME = "restartGame";
     /** Set by the game's "Start Menu": show this screen even with Skip Start Menu on. */
@@ -510,6 +511,8 @@ public final class LauncherActivity extends Activity {
             runImport(progress -> copyZip(uri, progress));
         } else if (requestCode == REQUEST_MOD_FOLDER) {
             runImport("Adding a mod", "Looking for the mod…", progress -> copyModFolder(uri, progress));
+        } else if (requestCode == REQUEST_MOD_RAW) {
+            runImport("Adding a mod", "Reading the SD image…", progress -> copyRawMod(uri, progress));
         } else if (requestCode == REQUEST_MOD_ZIP) {
             runImport("Adding a mod", "Unpacking the mod…", progress -> copyModZip(uri, progress));
         }
@@ -830,6 +833,41 @@ public final class LauncherActivity extends Activity {
             progress.update(i + 1, files.size(), (i + 1) + " of " + files.size() + " files");
         }
         return modAdded(build.name, files.size());
+    }
+
+    void pickRawMod() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*"); // Providers disagree on the MIME type of .raw images.
+        startActivityForResult(intent, REQUEST_MOD_RAW);
+    }
+
+    private String copyRawMod(Uri uri, Progress progress) throws IOException {
+        File staging = modStagingDir();
+        AppFiles.deleteRecursively(staging);
+        if (!staging.mkdirs()) throw new IOException("cannot create " + staging);
+        try {
+            String name;
+            android.os.ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "r");
+            if (fd == null) throw new IOException("Cannot open the SD image");
+            try (android.os.ParcelFileDescriptor.AutoCloseInputStream in =
+                         new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)) {
+                if (fd.getStatSize() < 0) throw new IOException("Save the .raw image locally first.");
+                name = new RawMod(in.getChannel()).extract(staging, count -> {
+                    if (count == 1 || count % 50 == 0) progress.update(0, 0, count + " files");
+                });
+            }
+            if (name == null) {
+                String display = displayName(uri);
+                name = display == null ? "" : display.replaceFirst("(?i)[.]raw$", "").trim();
+                if (name.isEmpty() || name.equals(".") || name.equals("..") || name.contains("/")
+                        || name.contains("\\")) name = "SD mod";
+            }
+            int moved = moveInto(staging, new File(AppFiles.modsDir(this), name));
+            return modAdded(name, moved);
+        } finally {
+            AppFiles.deleteRecursively(staging);
+        }
     }
 
     private String copyModZip(Uri zip, Progress progress) throws IOException {
