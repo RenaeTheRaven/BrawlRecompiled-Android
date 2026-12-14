@@ -72,7 +72,7 @@ for mode in usa pal dual; do
     if [[ $mode == pal ]]; then pal=true; fi
     if [[ $mode == dual ]]; then dual=true; fi
     echo "package com.wither.nsmbw; class BuildConfig {static final boolean PAL=$pal, DUAL=$dual;}" > "$temp/BuildConfig.java"
-    javac -cp "$jar" -d "$temp" "$temp/Check.java" "$temp/BuildConfig.java" "$src/AppSettings.java" "$src/AppFiles.java" "$src/DiscRegion.java" "$src/build/WiiDisc.java"
+    javac -cp "$jar" -d "$temp" "$temp/Check.java" "$temp/BuildConfig.java" "$src/AppSettings.java" "$src/AppFiles.java" "$src/ModDiagnostics.java" "$src/DiscRegion.java" "$src/build/WiiDisc.java"
     java -cp "$temp:$jar" com.wither.nsmbw.Check "$1" "$2" "$temp"
 done
 echo "US, PAL and dual-region import checks passed"

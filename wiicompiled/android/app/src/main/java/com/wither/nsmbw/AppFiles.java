@@ -279,10 +279,22 @@ public final class AppFiles {
         return builds;
     }
 
+    static ModDiagnostics checkMods(Context context) {
+        try {
+            return ModDiagnostics.inspect(modsDir(context), active(context).id, modBuild(context), modBuilds(context));
+        } catch (IOException | SecurityException e) {
+            return ModDiagnostics.unavailable();
+        }
+    }
+
+    static String modReport(Context context) {
+        return checkMods(context).report() + ModDiagnostics.lastRun(new File(dataDir(context), "Logs"));
+    }
+
     private static boolean hasCodes(File dir, String codes) {
         final String[] names = dir.list();
         if (names == null) return false;
-        for (String n : names) if (n.equalsIgnoreCase(codes)) return true;
+        for (String n : names) if (n.equalsIgnoreCase(codes) && new File(dir, n).isFile()) return true;
         return false;
     }
 

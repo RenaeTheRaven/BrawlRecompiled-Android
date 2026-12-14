@@ -55,19 +55,32 @@ That's it. The app looks inside what you picked for the mod's build (the folder 
 
 **Settings > Mods** lists every mod you added:
 
-- **Auto** plays the first mod found.
+- **Auto** uses the first matching build directly under SD and skips nested folders.
 - **Vanilla Brawl (no mods)** plays the original game, whatever is installed.
 - Or tap a mod by name to play that one.
 
 The choice applies the next time you tap Play. In the game, **Options > Mods > Build to play** switches too
 (it takes effect after a restart).
 
+## Check a mod installation (0.5.13 and later)
+
+Open **Settings > Mods > Check mods** to see the selected region and build,
+Gecko code file, matching configuration and any installation warnings.
+REX users should check that `gc.txt` sits beside `RSBE01.GCT` inside `SD/rex_`.
+Warnings after import or before Play let you review the files or play anyway.
+
+File checks alone cannot confirm that a mod ran. Launch the selected mod once,
+return to the launcher and check **Latest run** for Gecko messages and SD reads.
+The latest run may refer to another build if you changed mods since playing.
+Tap **Copy report** to share the report, or use **Export Logs…** for a ZIP
+containing `mod-diagnostics.txt` and the runtime logs. Review file paths before posting.
+
 ## Costumes, stages and other add-ons
 
 Add-ons made for a mod (for example costumes from [Brawl Vault](https://forums.kc-mm.com/Gallery/)) go into that
 mod's `pf` folder, exactly as on a Wii's SD card:
 
-1. In **Settings > Mods**, tap **Open in Files**. The system's Files app opens the app's folder, also listed in the
+1. In **Settings > Mods > Check mods**, tap **Open in Files**. The system's Files app opens the app's folder, also listed in the
    Files app's side menu as **Brawl Recompiled** ("Mods (SD), saves and settings").
 2. Open **SD**, then the mod's folder (for REX, `rex_`), then `pf`, and copy the add-on's files to where its
    instructions say.

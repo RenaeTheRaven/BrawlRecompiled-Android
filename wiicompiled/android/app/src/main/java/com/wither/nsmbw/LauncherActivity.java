@@ -96,12 +96,16 @@ public final class LauncherActivity extends Activity {
         final Intent launch = getIntent();
         final boolean asked = launch != null && (launch.getBooleanExtra(EXTRA_SHOW_START_MENU, false)
                 || launch.getBooleanExtra(EXTRA_RESTART_GAME, false));
+        ModDiagnostics startup = null;
         if (savedInstanceState == null && !asked && settings.skipStartMenu() && AppFiles.gameReady(this)
                 && gameBuilt() && !BuildService.status().running) {
-            Screens.startGame(this);
-            overridePendingTransition(0, 0);
-            finish();
-            return;
+            startup = AppFiles.checkMods(this);
+            if (!startup.hasWarnings()) {
+                Screens.startGame(this);
+                overridePendingTransition(0, 0);
+                finish();
+                return;
+            }
         }
         final int pad = dp(24);
         final LinearLayout column = new LinearLayout(this);
@@ -129,7 +133,7 @@ public final class LauncherActivity extends Activity {
         column.addView(status);
 
         play = button("Play");
-        play.setOnClickListener(v -> Screens.startGame(this));
+        play.setOnClickListener(v -> playChecked(AppFiles.checkMods(this)));
         column.addView(play);
         switchDisc = button("Switch disc");
         switchDisc.setOnClickListener(v -> {
@@ -268,6 +272,7 @@ public final class LauncherActivity extends Activity {
         final ScrollView scroll = new ScrollView(this);
         scroll.addView(column);
         setContentView(scroll);
+        if (startup != null) playChecked(startup);
         restartGameIfAsked(getIntent());
     }
 
@@ -275,6 +280,20 @@ public final class LauncherActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         restartGameIfAsked(intent);
+    }
+
+    private void playChecked(ModDiagnostics check) {
+        if (!check.hasWarnings()) {
+            Screens.startGame(this);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Check mod installation")
+                .setMessage(check.report())
+                .setPositiveButton("Settings", (dialog, which) -> SettingsMenu.show(this))
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Play anyway", (dialog, which) -> Screens.startGame(this))
+                .show();
     }
 
     private void pickLogExport() {
@@ -298,6 +317,9 @@ public final class LauncherActivity extends Activity {
                     zip.putNextEntry(new ZipEntry("diagnostics.txt"));
                     zip.write((AppDiagnostics.deviceInfo(this) + "\nCollected: " + new Date() + "\n")
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    zip.closeEntry();
+                    zip.putNextEntry(new ZipEntry("mod-diagnostics.txt"));
+                    zip.write(AppFiles.modReport(this).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     zip.closeEntry();
                     final File builderLog = com.wither.nsmbw.build.DeviceBuilder.logFile(this);
                     if (builderLog.isFile()) addLogFile(zip, builderLog, "builder/build.log");
@@ -1044,6 +1066,8 @@ public final class LauncherActivity extends Activity {
 
     private String modAdded(String name, int files) throws IOException {
         AppFiles.setModBuild(this, name);
+        ModDiagnostics check = AppFiles.checkMods(this);
+        if (check.hasWarnings()) return "Copied " + files + " files. Check the installation before playing.\n\n" + check.report();
         return "Added " + AppFiles.modBuildLabel(name) + " (" + files + " files) to the SD card, and chose it in "
                 + "Settings > Mods. Tap Play to start it.";
     }

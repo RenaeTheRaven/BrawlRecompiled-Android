@@ -126,6 +126,12 @@ Confirm replacement only if you want to replace all progress for the active regi
 The app moves the previous save to **Save backups** in the region's files directory
 (US at the app root, PAL under `RSBP01`). To restore it, import that backup folder.
 
+**Mod diagnostics (0.5.13)**
+
+If the game starts without your mod, open **Settings > Mods > Check mods**.
+Use **Copy report** to share the selection, file checks and recent runtime evidence.
+**Export Logs…** includes the same report as `mod-diagnostics.txt`.
+
 **Mods (REX, Project+ and more)**
 
 Step by step, with download links: **[Installing mods on Android](MODS-ANDROID.md)**.
@@ -134,7 +140,7 @@ In **Settings > Mods**, tap **Add a mod…** and pick the build's Wii (console) 
 or .7z (REX's is one) the folder you extracted it to with a file manager. The app finds the build inside (the folder
 holding `RSBE01.GCT` for US or `RSBP01.GCT` for PAL), copies it onto the virtual SD card and chooses it; the same menu switches
 between builds (Auto picks the first one found) and Vanilla Brawl. Mods need no rebuild. The SD card is the `SD` (US) or `RSBP01/SD` (PAL)
-folder of the app's folder, which the system's Files app lists as **Brawl Recompiled** (Settings > Mods > Open in
+folder of the app's folder, which the system's Files app lists as **Brawl Recompiled** (Settings > Mods > Check mods > Open in
 Files): costumes and stages for a build's `pf` folder can be copied in there. On a dual-screen device the
 companion reads the mod's BrawlEx fighter list, so REX's added fighters (Lyn, Sora, Elizabeth, Dragon King and the
 rest, about 110) appear by name on the HUD cards and in the Moves list. Their move lists aren't included; Brawl's

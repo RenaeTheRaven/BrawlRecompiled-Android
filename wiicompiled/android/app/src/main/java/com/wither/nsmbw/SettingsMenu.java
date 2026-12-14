@@ -210,6 +210,11 @@ final class SettingsMenu {
                 .show();
     }
 
+    private String autoBuild(java.util.List<String> builds) {
+        for (String build : builds) if (!build.contains("/")) return AppFiles.modBuildLabel(build);
+        return builds.isEmpty() ? "no mods" : "nested folders skipped";
+    }
+
     private String currentModLabel() {
         String chosen = "";
         try {
@@ -220,7 +225,7 @@ final class SettingsMenu {
         if (chosen.equals("vanilla")) return "Vanilla Brawl";
         if (!chosen.isEmpty()) return AppFiles.modBuildLabel(chosen);
         final java.util.List<String> builds = AppFiles.modBuilds(activity);
-        return builds.isEmpty() ? "None installed" : "Auto (" + AppFiles.modBuildLabel(builds.get(0)) + ")";
+        return builds.isEmpty() ? "None installed" : "Auto (" + autoBuild(builds) + ")";
     }
 
     /** Which build runs: the first one on the SD card, one picked by name, or the game without mods. */
@@ -236,7 +241,7 @@ final class SettingsMenu {
         final java.util.List<String> labels = new java.util.ArrayList<>();
         values.add("");
         labels.add(builds.isEmpty() ? "Auto: no mods yet (Add a mod, below)"
-                : "Auto: the first build (" + AppFiles.modBuildLabel(builds.get(0)) + ")");
+                : "Auto: " + autoBuild(builds));
         values.add("vanilla");
         labels.add("Vanilla Brawl (no mods)");
         for (String b : builds) {
@@ -260,7 +265,7 @@ final class SettingsMenu {
                     showMain();
                 })
                 .setPositiveButton("Add a mod…", (dialog, which) -> showAddMod())
-                .setNeutralButton("Open in Files", (dialog, which) -> openModsFolder())
+                .setNeutralButton("Check mods", (dialog, which) -> showChecks())
                 .setNegativeButton("Back", (dialog, which) -> showMain())
                 .show();
     }
@@ -281,6 +286,27 @@ final class SettingsMenu {
     }
 
     /** The app's folder in the system's Files app (listed there as "Brawl Recompiled"); mods go in its SD folder. */
+    private void showChecks() {
+        new Thread(() -> {
+            String report = AppFiles.modReport(activity);
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                new AlertDialog.Builder(activity)
+                        .setTitle("Mod diagnostics")
+                        .setMessage(report)
+                        .setPositiveButton("Copy report", (dialog, which) -> {
+                            android.content.ClipboardManager clipboard =
+                                    activity.getSystemService(android.content.ClipboardManager.class);
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Mod diagnostics", report));
+                            android.widget.Toast.makeText(activity, "Report copied", android.widget.Toast.LENGTH_SHORT).show();
+                        })
+                        .setNeutralButton("Open in Files", (dialog, which) -> openModsFolder())
+                        .setNegativeButton("Back", (dialog, which) -> showModsMenu())
+                        .show();
+            });
+        }, "mod-diagnostics").start();
+    }
+
     private void openModsFolder() {
         AppFiles.modsDir(activity);
         final String authority = activity.getPackageName() + AppFilesProvider.AUTHORITY_SUFFIX;
