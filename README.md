@@ -15,6 +15,20 @@ issue and it will be.
 - **On a PC:** the PC builder below makes an APK with the game already compiled in. That APK contains code
   translated from your disc and is for you alone. Don't share it.
 
+### US and European region switching (test branch)
+
+The [dual-region PC build](wiicompiled/projects/brawl/PAL.md#combined-local-launcher)
+automatically detects US (RSBE01) and European PAL (RSBP01) discs. To switch
+between regions, import your own **European PAL ISO** alongside your US copy.
+Once both are installed, use the switch below **Play**. You only need to
+import each copy once. The standard on-device builder remains US-only.
+
+**Mods are region-specific.** Each region keeps its own installed mods, active
+mod selection, saves and settings. Switch back to pick up where you left off.
+For example, Super Smash REX stays on the US side while you play PAL. On the
+AYN Thor we switched US → PAL → US and completed a four-player REX match
+without reinstalling or reselecting the mod.
+
 ### Android features
 
 - Runs natively on arm64 Android 11+ with Vulkan; any controller works as a GameCube controller
@@ -24,7 +38,7 @@ issue and it will be.
   HUD and in the Moves list
 - External screens (USB-C, docks): the game starts on the external screen, with no companion; unplugged, it comes
   back to the device without restarting
-- Mods: Settings > Mods > Add a mod installs a build from its Wii download (a .zip, or the folder a .rar or .7z
+- Mods: Settings > Mods > Add a mod installs a build from its Wii download (a .zip, a .raw SD image, or the folder a .rar or .7z
   was extracted to), and picks Auto, Vanilla Brawl or one SD card build (REX, Project+, Project+Ex, Brawl Minus,
   Legacy XP). The app's folder (SD for mods, saves, settings) is in the Files app as "Brawl Recompiled".
   See [Installing mods on Android](MODS-ANDROID.md)
@@ -95,7 +109,7 @@ the build tools, so it can be shared.
 
 Step by step, with download links: **[Installing mods on Android](MODS-ANDROID.md)**.
 
-In **Settings > Mods**, tap **Add a mod…** and pick the build's Wii (console) download: its .zip, or for a .rar
+In **Settings > Mods**, tap **Add a mod…** and pick the build's Wii (console) download: its .zip, a FAT16/FAT32 .raw SD image, or for a .rar
 or .7z (REX's is one) the folder you extracted it to with a file manager. The app finds the build inside (the folder
 holding `RSBE01.GCT`, for REX `rex_`), copies it onto the virtual SD card and chooses it; the same menu switches
 between builds (Auto picks the first one found) and Vanilla Brawl. Mods need no rebuild. The SD card is the `SD`

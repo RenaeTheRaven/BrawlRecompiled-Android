@@ -265,13 +265,17 @@ final class SettingsMenu {
                 .show();
     }
 
-    /** A mod's Wii (console) download: its .zip, or the folder it was extracted to. Copied onto the SD card. */
+    /** A mod's Wii (console) download: its .zip, .raw SD image, or the folder it was extracted to. Copied onto the SD card. */
     private void showAddMod() {
         if (!(activity instanceof LauncherActivity)) return;
-        final String[] items = {"From a .zip", "From an extracted folder (for .rar and .7z downloads)"};
+        final String[] items = {"From a .zip", "From a .raw SD card image", "From an extracted folder (for .rar and .7z downloads)"};
         new AlertDialog.Builder(activity)
                 .setTitle("Add a mod")
-                .setItems(items, (dialog, which) -> ((LauncherActivity) activity).pickMod(which == 0))
+                .setItems(items, (dialog, which) -> {
+                    LauncherActivity launcher = (LauncherActivity) activity;
+                    if (which == 1) launcher.pickRawMod();
+                    else launcher.pickMod(which == 0);
+                })
                 .setNegativeButton("Back", (dialog, which) -> showModsMenu())
                 .show();
     }
