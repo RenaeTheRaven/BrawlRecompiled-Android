@@ -76,6 +76,9 @@ final class AppSettings {
     void setHaptics(boolean on) { prefs.edit().putBoolean("haptics", on).commit(); }
 
     /** Open the game straight away when the app starts; the in-game menu leads back here. */
+    boolean keepBuildAwake() { return prefs.getBoolean("keep_build_awake", true); }
+    void setKeepBuildAwake(boolean on) { prefs.edit().putBoolean("keep_build_awake", on).apply(); }
+
     boolean skipStartMenu() { return prefs.getBoolean("skip_start_menu", false); }
     void setSkipStartMenu(boolean on) { prefs.edit().putBoolean("skip_start_menu", on).commit(); }
 

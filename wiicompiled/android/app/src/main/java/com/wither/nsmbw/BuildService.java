@@ -47,6 +47,11 @@ public final class BuildService extends Service {
         volatile int step, steps;
         volatile long done, total;
         volatile long startedAt;
+        final BuildEstimate estimate = new BuildEstimate();
+
+        String remaining() {
+            return estimate.remaining(SystemClock.elapsedRealtime(), done, total);
+        }
         final List<String> log = new ArrayList<>();
     }
 
@@ -106,6 +111,10 @@ public final class BuildService extends Service {
         cancelled = false;
         STATUS.running = true;
         STATUS.startedAt = SystemClock.elapsedRealtime();
+        STATUS.step = STATUS.steps = 0;
+        STATUS.done = STATUS.total = 0;
+        STATUS.title = STATUS.detail = "";
+        STATUS.estimate.reset(build, DeviceBuilder.defaultJobs(this), STATUS.startedAt);
         synchronized (STATUS.log) {
             STATUS.log.clear();
         }
@@ -116,8 +125,10 @@ public final class BuildService extends Service {
                 result = "Imported " + AppFiles.active(this).label + ". Tap Play to start.";
             }
             if (build && !cancelled) {
+                STATUS.estimate.startBuild(DeviceBuilder.linkOnly(this));
                 final DeviceBuilder b = new DeviceBuilder(this, new DeviceBuilder.Listener() {
                     @Override public void step(int index, int count, String title) {
+                        STATUS.estimate.begin(index + 1, SystemClock.elapsedRealtime());
                         STATUS.step = index + 1;
                         STATUS.steps = count;
                         STATUS.title = title;
@@ -126,6 +137,7 @@ public final class BuildService extends Service {
                         notifyProgress(true);
                     }
                     @Override public void progress(long done, long total, String detail) {
+                        STATUS.estimate.progress(done, SystemClock.elapsedRealtime());
                         STATUS.done = done;
                         STATUS.total = total;
                         STATUS.detail = detail;
@@ -200,6 +212,7 @@ public final class BuildService extends Service {
                 throw new IOException("not enough free space: extracting the game needs about 8 GB free");
             }
             disc.extract(staging, (done, total, what) -> {
+                STATUS.estimate.progress(done >> 20, SystemClock.elapsedRealtime());
                 STATUS.done = done >> 20;
                 STATUS.total = total >> 20;
                 STATUS.detail = String.format(Locale.ROOT, "%d of %d MB", done >> 20, total >> 20);
@@ -249,7 +262,7 @@ public final class BuildService extends Service {
         final String text = STATUS.steps > 0
                 ? STATUS.step + "/" + STATUS.steps + " " + STATUS.title + (STATUS.detail.isEmpty() ? "" : ": " + STATUS.detail)
                 : STATUS.title + (STATUS.detail.isEmpty() ? "" : ": " + STATUS.detail);
-        notifications.notify(NOTIFICATION, notification(text, STATUS.done, STATUS.total));
+        notifications.notify(NOTIFICATION, notification(STATUS.remaining() + " · " + text, STATUS.done, STATUS.total));
     }
 
     private Notification notification(String text, long done, long total) {

@@ -75,7 +75,8 @@ public final class LauncherActivity extends Activity {
 
     private TextView status;
     private Button play;
-    private Button switchDisc;
+    private static final int REQUEST_SAVE_FOLDER = 8, REQUEST_SAVE_ZIP = 9;
+    private Button switchDisc, importSave;
     private View steps;
     // The on-device builder (an APK without the prebuilt game): build button and progress.
     private Button build;
@@ -166,6 +167,15 @@ public final class LauncherActivity extends Activity {
         buildLog.setTextColor(Color.rgb(140, 148, 156));
         buildLog.setMaxLines(6);
         buildBox.addView(buildLog);
+        android.widget.CheckBox awake = new android.widget.CheckBox(this);
+        awake.setText("Keep screen awake while building");
+        awake.setTextColor(Color.WHITE);
+        awake.setChecked(settings.keepBuildAwake());
+        awake.setOnCheckedChangeListener((v, checked) -> {
+            settings.setKeepBuildAwake(checked);
+            buildBox.setKeepScreenOn(checked && BuildService.status().running);
+        });
+        buildBox.addView(awake);
         final Button stop = button("Stop the Build");
         stop.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setMessage("Stop the build? Starting it again carries on where it stopped.")
@@ -191,6 +201,16 @@ public final class LauncherActivity extends Activity {
         final Button settingsButton = button("Settings");
         settingsButton.setOnClickListener(v -> SettingsMenu.show(this));
         column.addView(settingsButton);
+
+        importSave = button("Import Save…");
+        importSave.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Import save for " + AppFiles.active(this).label)
+                .setItems(new String[]{"Extracted data folder", "Save ZIP"}, (d, which) -> {
+                    if (which == 0) startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_SAVE_FOLDER);
+                    else startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQUEST_SAVE_ZIP);
+                }).setNegativeButton("Cancel", null).show());
+        column.addView(importSave);
 
         final Button exportLogs = button("Export Logs…");
         exportLogs.setOnClickListener(v -> pickLogExport());
@@ -337,6 +357,7 @@ public final class LauncherActivity extends Activity {
     protected void onPause() {
         super.onPause();
         main.removeCallbacks(buildPoll);
+        if (buildBox != null) buildBox.setKeepScreenOn(false);
     }
 
     /** Whether this APK builds the game on the phone, and whether that is done. */
@@ -360,7 +381,7 @@ public final class LauncherActivity extends Activity {
                     buildBar.setProgress((int) (st.done * 1000 / st.total));
                 }
                 final long minutes = (android.os.SystemClock.elapsedRealtime() - st.startedAt) / 60000;
-                buildDetail.setText(st.detail + (st.detail.isEmpty() ? "" : " · ") + minutes + " min so far. "
+                buildDetail.setText(st.detail + (st.detail.isEmpty() ? "" : " · ") + minutes + " min elapsed · " + st.remaining() + "\n"
                         + "You can leave the app: the build carries on (keep the phone charging).");
                 synchronized (st.log) {
                     final int from = Math.max(0, st.log.size() - 6);
@@ -383,11 +404,13 @@ public final class LauncherActivity extends Activity {
     private void updateBuildViews() {
         final boolean running = BuildService.status().running;
         switchDisc.setEnabled(!running);
+        buildBox.setKeepScreenOn(running && settings.keepBuildAwake());
         buildBox.setVisibility(running ? View.VISIBLE : View.GONE);
         final boolean ready = AppFiles.gameReady(this);
         build.setVisibility(builderEdition() && ready && !running && !gameBuilt() ? View.VISIBLE : View.GONE);
         build.setText(builderEdition() && com.wither.nsmbw.build.DeviceBuilder.linkOnly(this)
                 ? "Update the Game" : "Build the Game");
+        importSave.setEnabled(ready && !running);
         play.setEnabled(ready && gameBuilt() && !running);
     }
 
@@ -533,7 +556,15 @@ public final class LauncherActivity extends Activity {
             return;
         }
         final Uri uri = data.getData();
-        if (requestCode == REQUEST_IMPORT) {
+        if (requestCode == REQUEST_SAVE_FOLDER || requestCode == REQUEST_SAVE_ZIP) {
+            if (BuildService.status().running) return;
+            DiscRegion region = AppFiles.active(this);
+            new AlertDialog.Builder(this).setTitle("Replace " + region.label + " save?")
+                    .setMessage("Importing this " + region.id + " save replaces all current progress for this region. The previous save will be kept in Save backups.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Import", (dialog, which) -> runImport("Importing save", "Checking save files…",
+                            progress -> copySave(uri, requestCode == REQUEST_SAVE_ZIP, region))).show();
+        } else if (requestCode == REQUEST_IMPORT) {
             runImport(progress -> copyGame(uri, progress));
         } else if (requestCode == REQUEST_ZIP) {
             runImport(progress -> copyZip(uri, progress));
@@ -583,9 +614,11 @@ public final class LauncherActivity extends Activity {
                     label.setText(text);
                 }));
             } catch (Exception e) {
-                AppFiles.deleteRecursively(stagingDir());
-                AppFiles.deleteRecursively(modStagingDir());
-                result = "Import failed: " + e.getMessage() + "\n\nNothing was changed.";
+                if (!BuildService.status().running) {
+                    AppFiles.deleteRecursively(stagingDir());
+                    AppFiles.deleteRecursively(modStagingDir());
+                }
+                result = "Import failed: " + e.getMessage();
             }
             final String message = result;
             main.post(() -> {
@@ -594,6 +627,27 @@ public final class LauncherActivity extends Activity {
                 new AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show();
             });
         }, "game-import").start();
+    }
+
+    private String copySave(Uri uri, boolean zip, DiscRegion region) throws IOException {
+        ContentResolver resolver = getContentResolver();
+        try (SaveImport save = new SaveImport(AppFiles.dataDir(this, region), region == DiscRegion.PAL)) {
+            if (zip) {
+                save.zip(resolver.openInputStream(uri));
+            } else {
+                String id = DocumentsContract.getTreeDocumentId(uri);
+                for (Entry entry : list(resolver, uri, id)) {
+                    if (entry.directory || !SaveImport.recognized(entry.name)) continue;
+                    Uri file = DocumentsContract.buildDocumentUriUsingTree(uri, entry.id);
+                    try (InputStream in = resolver.openInputStream(file)) {
+                        save.add(entry.name, in);
+                    }
+                }
+            }
+            File backup = save.install();
+            return "Imported " + region.label + " save." + (backup == null ? "" :
+                    "\nPrevious save in Save backups/" + backup.getName());
+        }
     }
 
     private File stagingDir() { return new File(AppFiles.baseDir(this), "game.importing"); }
@@ -625,7 +679,7 @@ public final class LauncherActivity extends Activity {
         // Which game and revision, before copying anything.
         final String problem = treeProblem(resolver, tree, rootId);
         if (problem != null) {
-            return problem + "\n\nNothing was changed.";
+            return problem;
         }
         final List<String[]> files = new ArrayList<>();  // {documentId, relative path}
         collect(resolver, tree, rootId, "", files);
@@ -840,7 +894,7 @@ public final class LauncherActivity extends Activity {
             }
             level = next;
         }
-        if (build == null) return noBuild() + "\n\nNothing was changed.";
+        if (build == null) return noBuild();
         final List<String[]> files = new ArrayList<>();
         collect(resolver, tree, build.id, "", files);
         final File target = new File(AppFiles.modsDir(this), build.name);
@@ -962,7 +1016,7 @@ public final class LauncherActivity extends Activity {
         }
         if (build == null) {
             AppFiles.deleteRecursively(staging);
-            return noBuild() + "\n\nNothing was changed.";
+            return noBuild();
         }
         final int moved = moveInto(build, new File(AppFiles.modsDir(this), build.getName()));
         AppFiles.deleteRecursively(staging);

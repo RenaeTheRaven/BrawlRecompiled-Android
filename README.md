@@ -17,7 +17,7 @@ issue and it will be.
 
 ### US and European region switching
 
-The on-device builder (0.5.11) and [dual-region PC build](wiicompiled/projects/brawl/PAL.md#combined-local-launcher)
+The on-device builder (0.5.11 and later) and [dual-region PC build](wiicompiled/projects/brawl/PAL.md#combined-local-launcher)
 automatically detect US (RSBE01) and European PAL (RSBP01) discs. To switch
 between regions, import your own **European PAL ISO** alongside your US copy.
 Once both are installed, use the switch below **Play**. You only need to
@@ -104,6 +104,27 @@ the build tools, so it can be shared.
    a build that gets stopped carries on where it left off. **Export Logs…** saves build, runtime and crash
    diagnostics as a ZIP. Crash reports are also kept in the app's **Brawl Recompiled > Logs** folder in Files.
 4. When it says the game is built, tap **Play**.
+
+**Build time and display (0.5.12)**
+
+The launcher and build notification show estimated time remaining. Early estimates
+use approximate Thor timings and worker count. Compilation uses measured progress
+and excludes files already built. **Keep screen awake while building** is on by
+default while the launcher is visible. The build can continue in the background,
+but normal display timeout applies there. This does not change system sleep,
+fan or OLED settings.
+
+**Import a save (0.5.12)**
+
+Select the matching game region and tap **Import Save…**. Choose the extracted
+Brawl `data` folder or a ZIP of that one folder. Include both `autosv0.bin` and
+`autosv1.bin` and the other save files. For Dolphin or Brawl Recompiled, look
+under `NAND/title/00010000/52534245/data` (US) or `52534250/data` (PAL).
+Encrypted Wii `data.bin` exports must be extracted first.
+
+Confirm replacement only if you want to replace all progress for the active region.
+The app moves the previous save to **Save backups** in the region's files directory
+(US at the app root, PAL under `RSBP01`). To restore it, import that backup folder.
 
 **Mods (REX, Project+ and more)**
 
