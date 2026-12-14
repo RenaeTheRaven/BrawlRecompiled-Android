@@ -3,6 +3,15 @@ plugins {
 }
 
 // A PAL build needs the separately translated native library, never the US builder kit.
+def regions = project.findProperty("regionBuilder")
+if (regions != null) {
+    regions = file(regions).absolutePath
+    if (!project.hasProperty("builder") || project.hasProperty("dualNative") || project.hasProperty("palNative")
+            || !file("$regions/builder-pal/kit.zip").isFile()) {
+        throw new GradleException("Region builder requires -Pbuilder and staged PAL assets")
+    }
+    layout.buildDirectory.set(file("$regions/../region-build"))
+}
 def dualDir = project.findProperty("dualNative")
 def palDir = project.findProperty("palNative")
 if (dualDir != null) {
@@ -30,8 +39,11 @@ android {
     defaultConfig {
         applicationId 'local.brawlrecompiled'
         buildConfigField 'boolean', 'PAL', palDir ? 'true' : 'false'
-        buildConfigField 'boolean', 'DUAL', dualDir ? 'true' : 'false'
-        if (dualDir) {
+        buildConfigField 'boolean', 'DUAL', (dualDir || regions) ? 'true' : 'false'
+        if (regions && project.hasProperty('regionTest')) {
+            applicationIdSuffix '.regions'
+            manifestPlaceholders = [appLabel: 'Brawl Recompiled Region Test']
+        } else if (dualDir) {
             applicationIdSuffix '.dual'
             versionNameSuffix '-dual-test'
             manifestPlaceholders = [appLabel: 'Brawl Recompiled US + PAL']
@@ -45,8 +57,8 @@ android {
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
-        versionCode 22
-        versionName '0.5.10-android-raw-test.1'
+        versionCode 24
+        versionName '0.5.11-android'
         ndk {
             abiFilters 'arm64-v8a'
         }
@@ -81,6 +93,7 @@ android {
             // the native build (wiicompiled/android-build); they are not checked in.
             jniLibs.srcDirs = [dualDir ? "$dualDir/jniLibs" : palDir ? "$palDir/jniLibs" : onDeviceBuilder ? '../native-builder/jniLibs' : '../native/jniLibs']
             assets.srcDirs = [dualDir ? "$dualDir/assets" : palDir ? "$palDir/assets" : onDeviceBuilder ? '../native-builder/assets' : '../native/assets']
+            if (regions) assets.srcDir regions
         }
     }
 

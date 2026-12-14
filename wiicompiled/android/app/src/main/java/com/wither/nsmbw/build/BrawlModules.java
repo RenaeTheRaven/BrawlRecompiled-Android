@@ -25,6 +25,7 @@ public final class BrawlModules {
     static final long FIRST_HOME = 0x94004000L;
     static final long HOME_LIMIT = 0x97C00000L;
     static final Map<String, long[]> RESIDENT = new LinkedHashMap<>();
+    private static final Map<String, long[]> PAL = new LinkedHashMap<>();
     static {
         RESIDENT.put("sora_menu_name", new long[] {0x80673FA0L, 0x80680AA0L});
         RESIDENT.put("sora_menu_sel_char_access", new long[] {0x80680C40L, 0x80682720L});
@@ -33,8 +34,14 @@ public final class BrawlModules {
         RESIDENT.put("sora_menu_sel_stage", new long[] {0x806B08C0L, 0x806BB380L});
         RESIDENT.put("sora_scene", new long[] {0x806BB480L, 0x80708C40L});
         RESIDENT.put("sora_melee", new long[] {0x8070A940L, 0x80B84DC0L});
+        PAL.put("sora_menu_name", new long[] {0x80675da0L, 0x8067ff60L});
+        PAL.put("sora_menu_sel_char_access", new long[] {0x80680100L, 0x80681be0L});
+        PAL.put("sora_menu_sel_char", new long[] {0x80681cc0L, 0x806a2f40L});
+        PAL.put("sora_menu_rule", new long[] {0x806a3040L, 0x806afea0L});
+        PAL.put("sora_menu_sel_stage", new long[] {0x806aff80L, 0x806baa00L});
+        PAL.put("sora_scene", new long[] {0x806bab00L, 0x8070b900L});
+        PAL.put("sora_melee", new long[] {0x8070d600L, 0x80b88b00L});
     }
-    static final long RESIDENT_VENEERS = 0x80B84DC0L;  // sora_melee's bss
     static final long CODE_HANDLER = 0x80001800L;
 
     private BrawlModules() {}
@@ -244,6 +251,12 @@ public final class BrawlModules {
      * sys/main.dol, and the Gecko code handler (projects/brawl/gecko/codehandler.bin).
      */
     public static void build(File moduleDir, File mainDol, File codeHandler, File outDir) throws IOException {
+        build(moduleDir, mainDol, codeHandler, outDir, false);
+    }
+
+    public static void build(File moduleDir, File mainDol, File codeHandler, File outDir, boolean pal) throws IOException {
+        final Map<String, long[]> resident = pal ? PAL : RESIDENT;
+        final long veneerStart = resident.get("sora_melee")[1];
         final File[] files = moduleDir.listFiles((d, n) -> n.endsWith(".rel"));
         if (files == null || files.length == 0) throw new IOException("no modules in " + moduleDir);
         final List<Rel> mods = new ArrayList<>();
@@ -253,12 +266,12 @@ public final class BrawlModules {
         final Set<Long> residentIds = new HashSet<>(), onDemandIds = new HashSet<>();
         for (Rel m : mods) {
             if (!ids.add(m.id)) throw new IOException("duplicate module ids");
-            (RESIDENT.containsKey(m.name) ? residentIds : onDemandIds).add(m.id);
+            (resident.containsKey(m.name) ? residentIds : onDemandIds).add(m.id);
         }
         long addr = FIRST_HOME;
-        long residentVeneers = RESIDENT_VENEERS;
+        long residentVeneers = veneerStart;
         for (Rel m : mods) {
-            final long[] res = RESIDENT.get(m.name);
+            final long[] res = resident.get(m.name);
             if (res != null) {
                 m.place(res[0], res[1], residentVeneers);
                 residentVeneers += 16L * rel24Imports(m, onDemandIds);
@@ -282,7 +295,7 @@ public final class BrawlModules {
         final List<long[]> sections = new ArrayList<>();
         sections.add(new long[] {0, 0, 0});
         for (Rel m : mods) {
-            if (RESIDENT.containsKey(m.name)) continue;
+            if (resident.containsKey(m.name)) continue;
             final long base = (Long) linked.get(m.name)[0];
             final Buf image = (Buf) linked.get(m.name)[1];
             final long n = m.fixSize();
@@ -314,19 +327,19 @@ public final class BrawlModules {
 
         // The resident modules (and their veneers, and the code handler) as extra text sections of main.dol.
         long lo = Long.MAX_VALUE, hi = 0;
-        for (long[] r : RESIDENT.values()) lo = Math.min(lo, r[0]);
-        for (Rel m : mods) if (RESIDENT.containsKey(m.name)) hi = Math.max(hi, m.image + m.fixSize());
+        for (long[] r : resident.values()) lo = Math.min(lo, r[0]);
+        for (Rel m : mods) if (resident.containsKey(m.name)) hi = Math.max(hi, m.image + m.fixSize());
         final Buf span = new Buf((int) align(hi - lo));
-        final Buf veneerSpan = new Buf((int) align(Math.max(residentVeneers - RESIDENT_VENEERS, 4)));
+        final Buf veneerSpan = new Buf((int) align(Math.max(residentVeneers - veneerStart, 4)));
         for (Rel m : mods) {
-            if (!RESIDENT.containsKey(m.name)) continue;
+            if (!resident.containsKey(m.name)) continue;
             final long base = (Long) linked.get(m.name)[0];
             final Buf image = (Buf) linked.get(m.name)[1];
             final long n = m.fixSize();
             span.set(m.image - lo, m.image - lo + n, image.get(m.image - base, m.image - base + n));
             if (!m.veneers.isEmpty()) {
                 final long v = 16L * m.veneers.size();
-                veneerSpan.set(m.veneerBase - RESIDENT_VENEERS, m.veneerBase - RESIDENT_VENEERS + v,
+                veneerSpan.set(m.veneerBase - veneerStart, m.veneerBase - veneerStart + v,
                         image.get(m.veneerBase - base, m.veneerBase - base + v));
             }
         }
@@ -334,7 +347,7 @@ public final class BrawlModules {
         final long[] h = new long[57];
         for (int i = 0; i < 57; ++i) h[i] = be32(dol.a, 4L * i);
         final byte[] handler = Files.readAllBytes(codeHandler.toPath());
-        final long[] ats = {lo, RESIDENT_VENEERS, CODE_HANDLER};
+        final long[] ats = {lo, veneerStart, CODE_HANDLER};
         final byte[][] blobs = {span.a, veneerSpan.a, handler};
         for (int b = 0; b < 3; ++b) {
             int slot = -1;
@@ -354,6 +367,6 @@ public final class BrawlModules {
 
     /** Test entry: BrawlModules <files/module> <main.dol> <codehandler.bin> <out dir>. */
     public static void main(String[] args) throws IOException {
-        build(new File(args[0]), new File(args[1]), new File(args[2]), new File(args[3]));
+        build(new File(args[0]), new File(args[1]), new File(args[2]), new File(args[3]), args.length > 4 && args[4].equals("PAL"));
     }
 }

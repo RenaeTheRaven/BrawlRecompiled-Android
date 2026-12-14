@@ -6,17 +6,16 @@ folders. Mods need no rebuild of the game.
 
 You need builder **0.5.9 or newer** and a game that is already built (the start screen shows **Play**).
 
-## Mods in the dual-region test build
+## Mods in builder 0.5.11 and later
 
 Import your European PAL ISO alongside your US game to enable switching.
 Select the region under **Play** before adding a mod. RAW images, ZIP files
 and extracted folders must include the matching code file, `RSBE01.GCT` for US
 or `RSBP01.GCT` for PAL. Renaming a file cannot convert a mod between regions.
 
-The dual launcher stores mods in `Android/data/local.brawlrecompiled.dual/files/`
-under `RSBE01/SD` or `RSBP01/SD`. Each region remembers its own mod selection.
-Switching regions preserves both sets of mods. Existing standalone installations
-stay separate. The examples below use the standalone US app.
+The builder stores mods in `Android/data/local.brawlrecompiled/files/`
+under `SD` (US) or `RSBP01/SD` (PAL). Each region remembers its own mod selection.
+Switching regions preserves both sets of mods. The examples below use the US region.
 
 ## 1. Download the mod's Wii version
 

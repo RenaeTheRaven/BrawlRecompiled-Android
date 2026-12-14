@@ -62,3 +62,23 @@ made from the game: the translated shards, the data blobs, `libmkw_base_shared.a
   command line).
 - `dotnet_host.c`: starts the translator through `hostfxr` (stands in for its apphost).
 - `stage_builder.py`: assembles `wiicompiled/android/native-builder`.
+
+## Dual-region release builder
+
+Stage the standard US builder first. Follow [PAL preparation](../../wiicompiled/projects/brawl/PAL.md)
+through the local PC build, then run from the repository root with Ninja on PATH
+(or set NINJA). Use the same NDK as the PAL build.
+
+```sh
+bash tools/test-pal-import.sh "$US" "$PAL" "$OUT/experiment"
+python3 tools/ondevice/stage_regions.py "$OUT/experiment" "$ANDROID_NDK"
+```
+
+Set REGIONS to the printed absolute assets directory. From wiicompiled/android run
+`gradle assembleRelease -Pbuilder -PregionBuilder="$REGIONS"`. The APK lands under
+`$REGIONS/../region-build/outputs/apk/release/`. Add `-PregionTest` only for an
+isolated device test. Release builds keep the existing US application ID and
+data paths. PAL uses RSBP01 for external data and separate internal build files.
+
+Publish only the builder APK. Check both kit archives and exclude any prebuilt
+game libraries, DOLs, RELs and disc data.

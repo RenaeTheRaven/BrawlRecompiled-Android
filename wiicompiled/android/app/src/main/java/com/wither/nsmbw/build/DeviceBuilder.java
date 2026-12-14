@@ -1,5 +1,7 @@
 package com.wither.nsmbw.build;
 
+import com.wither.nsmbw.AppFiles;
+
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.res.AssetManager;
@@ -64,10 +66,14 @@ public final class DeviceBuilder {
     private volatile boolean cancelled;
     private final List<Process> running = new ArrayList<>();
 
+    private static String kitDir(Context context) {
+        return AppFiles.isPal(context) ? "builder-pal" : "builder";
+    }
+
     public DeviceBuilder(Context context, Listener listener) {
         this.context = context.getApplicationContext();
         this.listener = listener;
-        base = new File(this.context.getFilesDir(), "builder");
+        base = new File(this.context.getFilesDir(), kitDir(context));
         kit = new File(base, "kit");
         translator = new File(base, "translator");
         objects = new File(base, "obj");
@@ -84,7 +90,7 @@ public final class DeviceBuilder {
 
     /** The library a finished build installed. */
     public static File library(Context context) {
-        return new File(context.getFilesDir(), "game-lib/libmain.so");
+        return new File(context.getFilesDir(), AppFiles.isPal(context) ? "game-lib-pal/libmain.so" : "game-lib/libmain.so");
     }
 
     /** The game library built on this phone for this app version, or null. */
@@ -101,7 +107,7 @@ public final class DeviceBuilder {
 
     /** True when the app was updated and the game's compiled code still fits: the build is only a link, seconds. */
     public static boolean linkOnly(Context context) {
-        final File base = new File(context.getFilesDir(), "builder");
+        final File base = new File(context.getFilesDir(), kitDir(context));
         try {
             final File work = new File(base, "work.stamp");
             return library(context).isFile() && new File(base, "obj/units.txt").isFile() && work.isFile()
@@ -112,12 +118,12 @@ public final class DeviceBuilder {
     }
 
     public static File logFile(Context context) {
-        return new File(new File(context.getFilesDir(), "builder"), "build.log");
+        return new File(new File(context.getFilesDir(), kitDir(context)), "build.log");
     }
 
     /** What the game's objects are compiled with (headers, flags): the kit stamp when the APK has no compile stamp. */
     static String compileStamp(Context context) throws IOException {
-        try (InputStream in = context.getAssets().open("builder/compile.stamp")) {
+        try (InputStream in = context.getAssets().open(kitDir(context) + "/compile.stamp")) {
             return new String(readAll(in), StandardCharsets.UTF_8).trim();
         } catch (java.io.FileNotFoundException e) {
             return kitStamp(context);
@@ -126,7 +132,7 @@ public final class DeviceBuilder {
 
     /** The kit's identity: a new app version with a different runtime needs a new build. */
     static String kitStamp(Context context) throws IOException {
-        try (InputStream in = context.getAssets().open("builder/kit.stamp")) {
+        try (InputStream in = context.getAssets().open(kitDir(context) + "/kit.stamp")) {
             return new String(readAll(in), StandardCharsets.UTF_8).trim();
         }
     }
@@ -177,7 +183,7 @@ public final class DeviceBuilder {
         }
 
         step(0);
-        unpack("builder/kit.zip", kit, stamp);
+        unpack(kitDir(context) + "/kit.zip", kit, stamp);
         unpack("builder/translator.zip", translator, read(context.getAssets(), "builder/translator.stamp"));
         final JSONObject recipe;
         try {
@@ -250,7 +256,7 @@ public final class DeviceBuilder {
             throws IOException, InterruptedException {
         step(1);
         BrawlModules.build(new File(gameRoot, "files/module"), new File(gameRoot, "sys/main.dol"),
-                new File(kit, "wc/projects/brawl/gecko/codehandler.bin"), game);
+                new File(kit, "wc/projects/brawl/gecko/codehandler.bin"), game, AppFiles.isPal(context));
         logLine("modules linked");
 
         step(2);

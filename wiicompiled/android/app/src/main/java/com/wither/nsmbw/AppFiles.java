@@ -26,7 +26,7 @@ import java.util.Locale;
  * Android/data/com.wither.nsmbw/files, which a PC can reach over USB; WIICOMPILED_DATA_DIR.</li>
  * </ul>
  */
-final class AppFiles {
+public final class AppFiles {
     private AppFiles() {}
 
     static DiscRegion active(Context context) {
@@ -35,7 +35,7 @@ final class AppFiles {
         return DiscRegion.PAL.id.equals(id) ? DiscRegion.PAL : DiscRegion.USA;
     }
 
-    static boolean isPal(Context context) { return active(context) == DiscRegion.PAL; }
+    public static boolean isPal(Context context) { return active(context) == DiscRegion.PAL; }
 
     static String modCodes(Context context) { return active(context).id + ".GCT"; }
 
@@ -61,7 +61,11 @@ final class AppFiles {
     static File dataDir(Context context) { return dataDir(context, active(context)); }
 
     static File dataDir(Context context, DiscRegion region) {
-        if (!BuildConfig.DUAL) return baseDir(context);
+        // Keep the original US paths on builder upgrades. The private .dual APK
+        // already has its own RSBE01 directory and must continue to use it.
+        if (!BuildConfig.DUAL || (region == DiscRegion.USA && !context.getPackageName().endsWith(".dual"))) {
+            return baseDir(context);
+        }
         File dir = new File(baseDir(context), region.id);
         dir.mkdirs();
         return dir;

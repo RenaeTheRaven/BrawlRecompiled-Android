@@ -1,6 +1,7 @@
 # European Brawl port
 
-The default launcher and on-device builder still require US revision 1.
+The default PC launcher and single-kit builder require US revision 1.
+The public dual-kit builder supports US and PAL revision 1. See [build instructions](../../../tools/ondevice/README.md).
 The experimental PAL launcher uses a separate Android application ID
 (`local.brawlrecompiled.pal`), European disc checks and its own data directory.
 It recognizes `RSBP01.GCT` in mod folders and ZIP files. US codes target a

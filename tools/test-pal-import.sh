@@ -76,3 +76,13 @@ for mode in usa pal dual; do
     java -cp "$temp:$jar" com.wither.nsmbw.Check "$1" "$2" "$temp"
 done
 echo "US, PAL and dual-region import checks passed"
+# Compare Android's module linker against the PAL PC build, when provided.
+if [[ -n ${3:-} ]]; then
+    javac -cp "$temp" -d "$temp" "$src/build/BrawlModules.java"
+    java -cp "$temp" com.wither.nsmbw.build.BrawlModules "$2/files/module" "$2/sys/main.dol" \
+        "$3/wiicompiled/projects/brawl/gecko/codehandler.bin" "$temp" PAL
+    for name in brawl_modules.rel main_translate.dol; do
+        cmp "$temp/$name" "$3/game/$name"
+    done
+    echo "PAL module linker matches PC build"
+fi

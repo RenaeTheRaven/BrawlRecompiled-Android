@@ -7,7 +7,7 @@ AYN Thor) and phones with a controller. All the credit for the port itself goes 
 authors; this fork adds the Android app and its features. If you are JosiahG and want this taken down, open an
 issue and it will be.
 
-**No game data or game code is included.** You make the game from your own copy (USA, RSBE01), one of two ways:
+**No game data or game code is included.** You make the game from your own copy, one of two ways:
 
 - **On the device (no PC needed):** the *builder* APK holds only the tools: a translator, clang and lld, and the
   game-independent runtime. Pick your disc image in the app and the device translates and compiles the game
@@ -15,13 +15,13 @@ issue and it will be.
 - **On a PC:** the PC builder below makes an APK with the game already compiled in. That APK contains code
   translated from your disc and is for you alone. Don't share it.
 
-### US and European region switching (test branch)
+### US and European region switching
 
-The [dual-region PC build](wiicompiled/projects/brawl/PAL.md#combined-local-launcher)
-automatically detects US (RSBE01) and European PAL (RSBP01) discs. To switch
+The on-device builder (0.5.11) and [dual-region PC build](wiicompiled/projects/brawl/PAL.md#combined-local-launcher)
+automatically detect US (RSBE01) and European PAL (RSBP01) discs. To switch
 between regions, import your own **European PAL ISO** alongside your US copy.
 Once both are installed, use the switch below **Play**. You only need to
-import each copy once. The standard on-device builder remains US-only.
+import and build each copy once. PAL supports English, French, German, Spanish and Italian.
 
 **Mods are region-specific.** Each region keeps its own installed mods, active
 mod selection, saves and settings. Switch back to pick up where you left off.
@@ -86,9 +86,9 @@ the build tools, so it can be shared.
 
 - An arm64 device with Android 11+ and Vulkan. The build uses one worker on devices reporting 8 GB of RAM or less
   to reduce memory pressure; builds on those devices take longer. Close other apps before starting.
-- About 12 GB free during the build (8 for the game files, 3 to 4 for the build). About 0.5 GB of the build is kept
+- About 12 GB free per region during the build (8 for the game files, 3 to 4 for the build). About 0.5 GB of the build is kept
   afterwards so that app updates take seconds (see below)
-- Your own **USA Super Smash Bros. Brawl (RSBE01)** as a `.wbfs` (split: the `.wbfs` and its `.wbf1`), a plain
+- Your own **Super Smash Bros. Brawl**, US (RSBE01) or PAL (RSBP01), disc revision 1, as a `.wbfs` (split: the `.wbfs` and its `.wbf1`), a plain
   `.iso`, or the folder Dolphin's *Extract Entire Disc* makes (or a zip of it). Convert `.rvz`/`.wia`/`.ciso` to
   `.iso` in Dolphin first
 
@@ -111,8 +111,8 @@ Step by step, with download links: **[Installing mods on Android](MODS-ANDROID.m
 
 In **Settings > Mods**, tap **Add a mod…** and pick the build's Wii (console) download: its .zip, a FAT16/FAT32 .raw SD image, or for a .rar
 or .7z (REX's is one) the folder you extracted it to with a file manager. The app finds the build inside (the folder
-holding `RSBE01.GCT`, for REX `rex_`), copies it onto the virtual SD card and chooses it; the same menu switches
-between builds (Auto picks the first one found) and Vanilla Brawl. Mods need no rebuild. The SD card is the `SD`
+holding `RSBE01.GCT` for US or `RSBP01.GCT` for PAL), copies it onto the virtual SD card and chooses it; the same menu switches
+between builds (Auto picks the first one found) and Vanilla Brawl. Mods need no rebuild. The SD card is the `SD` (US) or `RSBP01/SD` (PAL)
 folder of the app's folder, which the system's Files app lists as **Brawl Recompiled** (Settings > Mods > Open in
 Files): costumes and stages for a build's `pf` folder can be copied in there. On a dual-screen device the
 companion reads the mod's BrawlEx fighter list, so REX's added fighters (Lyn, Sora, Elizabeth, Dragon King and the
