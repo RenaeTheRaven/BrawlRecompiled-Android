@@ -36,7 +36,6 @@ RESIDENT = {
 # of OverlayCommon. Nothing executes there: the translator folds each veneer into a direct call, and the interpreter
 # reaches the translated veneer through the function registry. It is sora_melee's bss (36 KiB, resident for good), so
 # no code a mod loads can ever sit at a veneer's address and be mistaken for it.
-RESIDENT_VENEERS = RESIDENT["sora_melee"][1]
 # The Gecko code handler (projects/brawl/gecko), translated with the game; its entry is CODE_HANDLER + 0xA8.
 CODE_HANDLER = 0x80001800
 
@@ -64,32 +63,32 @@ def fix_size(m):
     return struct.unpack(">I", m.raw[0x48:0x4C])[0] if m.ver >= 3 else len(m.raw)
 
 
-def main():
-    mod_dir, cfg_dir, out_rel, wc, dol_path = map(Path, sys.argv[1:6])
+def build(mod_dir, cfg_dir, out_rel, wc, dol_path, resident_layout=RESIDENT, module_symbols=None):
+    veneer_start = resident_layout["sora_melee"][1]
     mods = sorted((Rel(p) for p in mod_dir.glob("*.rel")), key=lambda m: m.id)
     assert len({m.id for m in mods}) == len(mods), "duplicate module ids"
     addr = FIRST_HOME
-    resident_veneers = RESIDENT_VENEERS
+    resident_veneers = veneer_start
     for m in mods:
-        if m.name in RESIDENT:
-            m.place(*RESIDENT[m.name], resident_veneers)
-            resident_veneers += 16 * rel24_imports(m, {r.id for r in mods if r.name not in RESIDENT})
+        if m.name in resident_layout:
+            m.place(*resident_layout[m.name], resident_veneers)
+            resident_veneers += 16 * rel24_imports(m, {r.id for r in mods if r.name not in resident_layout})
             continue
         image = addr
         bss = align(image + fix_size(m))
         veneers = align(bss + max(m.bss_size, 4))
         # Out of rel24 reach from a home: main.dol, and the resident modules down in MEM1.
-        far = len(m.far_call_targets()) + rel24_imports(m, {r.id for r in mods if r.name in RESIDENT})
+        far = len(m.far_call_targets()) + rel24_imports(m, {r.id for r in mods if r.name in resident_layout})
         addr = align(veneers + 16 * far)
         m.place(image, bss, veneers)
     assert addr <= HOME_LIMIT, hex(addr)
     melee = next(m for m in mods if m.name == "sora_melee")
-    assert resident_veneers <= RESIDENT_VENEERS + melee.bss_size, "resident veneers overflow sora_melee's bss"
+    assert resident_veneers <= veneer_start + melee.bss_size, "resident veneers overflow sora_melee's bss"
     linked = link({m.id: m for m in mods}, 0)
     for i, m in enumerate(mods):
-        if m.name not in RESIDENT and m.veneers:
+        if m.name not in resident_layout and m.veneers:
             used_end = m.veneer_base + 16 * len(m.veneers)
-            nxt = next((n.image for n in mods[i + 1:] if n.name not in RESIDENT), addr)
+            nxt = next((n.image for n in mods[i + 1:] if n.name not in resident_layout), addr)
             assert used_end <= nxt, f"{m.name}: veneers run to 0x{used_end:08X}, past the next home 0x{nxt:08X}"
 
     # The synthetic REL: the home region as one image, every module section as a section at its absolute offset.
@@ -97,7 +96,7 @@ def main():
     mem = bytearray(end - HOME_BASE)
     sections = [(0, False, 0)]
     for m in mods:
-        if m.name in RESIDENT:
+        if m.name in resident_layout:
             continue
         base, image, _unresolved = linked[m.name]
         n = fix_size(m)
@@ -119,22 +118,22 @@ def main():
     out_rel.write_bytes(mem)
 
     # The resident modules as one more text section of main.dol (translation only; the game loads them itself).
-    lo = min(RESIDENT[n][0] for n in RESIDENT)
-    hi = max(m.image + fix_size(m) for m in mods if m.name in RESIDENT)
+    lo = min(resident_layout[n][0] for n in resident_layout)
+    hi = max(m.image + fix_size(m) for m in mods if m.name in resident_layout)
     span = bytearray(align(hi - lo))
-    veneer_span = bytearray(align(max(resident_veneers - RESIDENT_VENEERS, 4)))
+    veneer_span = bytearray(align(max(resident_veneers - veneer_start, 4)))
     for m in mods:
-        if m.name in RESIDENT:
+        if m.name in resident_layout:
             base, image, _unresolved = linked[m.name]
             n = fix_size(m)
             span[m.image - lo:m.image - lo + n] = image[m.image - base:m.image - base + n]
             if m.veneers:
                 v = 16 * len(m.veneers)
-                veneer_span[m.veneer_base - RESIDENT_VENEERS:m.veneer_base - RESIDENT_VENEERS + v] =                     image[m.veneer_base - base:m.veneer_base - base + v]
+                veneer_span[m.veneer_base - veneer_start:m.veneer_base - veneer_start + v] =                     image[m.veneer_base - base:m.veneer_base - base + v]
     dol = bytearray(dol_path.read_bytes())
     h = list(struct.unpack(">18I18I18IIII", dol[:0xE4]))
     handler = (wc / "projects/brawl/gecko/codehandler.bin").read_bytes()
-    for at, blob in ((lo, span), (RESIDENT_VENEERS, veneer_span), (CODE_HANDLER, handler)):
+    for at, blob in ((lo, span), (veneer_start, veneer_span), (CODE_HANDLER, handler)):
         slot = next(i for i in range(7) if h[36 + i] == 0)
         dol = dol + bytes(align(len(dol)) - len(dol))
         h[slot], h[18 + slot], h[36 + slot] = len(dol), at, len(blob)
@@ -142,7 +141,7 @@ def main():
     dol[:0xE4] = struct.pack(">18I18I18IIII", *h)
     (out_rel.parent / "main_translate.dol").write_bytes(dol)
     # Everything in those text sections that is not code: the resident modules' data and the handler's variables.
-    code = sorted((m.sec_addr(i), m.sec_addr(i) + sz) for m in mods if m.name in RESIDENT
+    code = sorted((m.sec_addr(i), m.sec_addr(i) + sz) for m in mods if m.name in resident_layout
                   for i, (_o, e, sz) in enumerate(m.secs) if i and e and sz)
     data, at = [(CODE_HANDLER, CODE_HANDLER + 0xA8)], lo
     for code_start, code_end in code:
@@ -157,14 +156,20 @@ def main():
     # Function starts from the decomp's per-module symbols (section-relative), at the homes.
     funcs = []
     for m in mods:
-        sym = cfg_dir / "rels" / m.name / "symbols.txt"
-        splits = cfg_dir / "rels" / m.name / "splits.txt"
-        names = [l.split()[0] for l in splits.read_text().split("Sections:")[1].split("\n\n")[0].splitlines() if l.strip()]
-        index = {n: i + 1 for i, n in enumerate(names)}  # REL section index by the order splits.txt lists them
-        for l in sym.read_text().splitlines():
-            r = re.match(r"(\S+) = (\.\w+):0x([0-9A-Fa-f]+); // type:function", l)
-            if r and r[2] in index and m.secs[index[r[2]]][1]:
-                funcs.append((m.sec_addr(index[r[2]]) + int(r[3], 16), f"{m.name}_{r[1]}"))
+        if module_symbols is not None:
+            for offset, symbol in module_symbols[m.name].items():
+                if offset % 4 or not 0 <= offset < m.secs[1][2]:
+                    raise ValueError(f"Invalid text offset for {m.name}: {offset:#x}")
+                funcs.append((m.sec_addr(1) + offset, f"{m.name}_{symbol}"))
+        else:
+            sym = cfg_dir / "rels" / m.name / "symbols.txt"
+            splits = cfg_dir / "rels" / m.name / "splits.txt"
+            names = [l.split()[0] for l in splits.read_text().split("Sections:")[1].split("\n\n")[0].splitlines() if l.strip()]
+            index = {n: i + 1 for i, n in enumerate(names)}  # REL section index by the order splits.txt lists them
+            for l in sym.read_text().splitlines():
+                r = re.match(r"(\S+) = (\.\w+):0x([0-9A-Fa-f]+); // type:function", l)
+                if r and r[2] in index and m.secs[index[r[2]]][1]:
+                    funcs.append((m.sec_addr(index[r[2]]) + int(r[3], 16), f"{m.name}_{r[1]}"))
         funcs += [(at, f"{m.name}_veneer_{t:08X}") for t, at in m.veneers.items()]
     funcs.append((CODE_HANDLER + 0xA8, "gecko_codehandler"))
     funcs.sort()
@@ -183,7 +188,7 @@ def main():
         layout[m.name] = {"id": m.id, "image": hex(m.image), "bss": hex(m.bss), "bss_size": hex(m.bss_size),
                           "veneers": hex(m.veneer_base), "veneer_count": len(m.veneers),
                           "fix_size": hex(n), "crc32": hex(crc)}
-        resident = "true" if m.name in RESIDENT else "false"
+        resident = "true" if m.name in resident_layout else "false"
         rows.append(f'    {{{m.id}u, 0x{m.image:08X}u, 0x{m.bss:08X}u, 0x{m.bss_size:X}u, 0x{n:X}u, 0x{crc:08X}u, "{m.name}", {resident}}},')
     (wc / "projects/brawl/module_layout.json").write_text(json.dumps(layout, indent=1))
     (wc / "runtime/src/hle/brawl_module_layout.inc").write_text(
@@ -196,4 +201,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    build(*map(Path, sys.argv[1:6]))

@@ -28,13 +28,27 @@ final class SettingsMenu {
     }
 
     private void showMain() {
-        final String[] items = {"Display", "Controls", "Mods: " + currentModLabel()};
+        final String[] languages = {"English", "Français", "Deutsch", "Español", "Italiano"};
+        final String[] items = AppFiles.isPal(activity)
+                ? new String[] {"Display", "Controls", "Mods: " + currentModLabel(),
+                    "Game language: " + languages[settings.languageIndex()]}
+                : new String[] {"Display", "Controls", "Mods: " + currentModLabel()};
         new AlertDialog.Builder(activity)
                 .setTitle("Settings")
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) showDisplayMenu();
                     else if (which == 1) showControlsMenu();
-                    else showModsMenu();
+                    else if (which == 2) showModsMenu();
+                    else new AlertDialog.Builder(activity)
+                            .setTitle("Game language (next launch)")
+                            .setSingleChoiceItems(languages, settings.languageIndex(), (choice, index) -> {
+                                settings.setLanguage(index);
+                                choice.dismiss();
+                                save();
+                                showMain();
+                            })
+                            .setNegativeButton("Back", (choice, index) -> showMain())
+                            .show();
                 })
                 .setNegativeButton("Done", null)
                 .show();

@@ -26,6 +26,17 @@ final class AppSettings {
         prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
     }
 
+    private static final String[] LANGUAGES = {"en", "fr", "de", "es", "it"};
+
+    int languageIndex() {
+        String selected = prefs.getString("game_language", java.util.Locale.getDefault().getLanguage());
+        for (int i = 0; i < LANGUAGES.length; i++) if (LANGUAGES[i].equals(selected)) return i;
+        return 0;
+    }
+
+    String languageCode() { return LANGUAGES[languageIndex()]; }
+    void setLanguage(int index) { prefs.edit().putString("game_language", LANGUAGES[index]).commit(); }
+
     int aspectMode() { return prefs.getInt("aspect_mode", ASPECT_FILL); }
     void setAspectMode(int mode) { prefs.edit().putInt("aspect_mode", mode).commit(); }
 

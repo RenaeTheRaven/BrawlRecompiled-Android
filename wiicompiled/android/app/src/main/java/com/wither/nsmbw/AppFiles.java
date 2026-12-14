@@ -29,10 +29,40 @@ import java.util.Locale;
 final class AppFiles {
     private AppFiles() {}
 
-    static File dataDir(Context context) {
+    static DiscRegion active(Context context) {
+        if (!BuildConfig.DUAL) return BuildConfig.PAL ? DiscRegion.PAL : DiscRegion.USA;
+        String id = context.getSharedPreferences("disc", Context.MODE_PRIVATE).getString("active", "");
+        return DiscRegion.PAL.id.equals(id) ? DiscRegion.PAL : DiscRegion.USA;
+    }
+
+    static boolean isPal(Context context) { return active(context) == DiscRegion.PAL; }
+
+    static String modCodes(Context context) { return active(context).id + ".GCT"; }
+
+    static void select(Context context, DiscRegion region) throws IOException {
+        if (BuildConfig.DUAL && !context.getSharedPreferences("disc", Context.MODE_PRIVATE)
+                .edit().putString("active", region.id).commit()) {
+            throw new IOException("Could not save the selected disc.");
+        }
+    }
+
+    // The launcher polls gameReady twice a second. Hash each installed DOL once per file version.
+    private static File verifiedDol;
+    private static long verifiedTime, verifiedSize;
+
+    static File baseDir(Context context) {
         final File external = context.getExternalFilesDir(null);
         final File dir = external != null ? external : new File(context.getFilesDir(), "data");
         //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        return dir;
+    }
+
+    static File dataDir(Context context) { return dataDir(context, active(context)); }
+
+    static File dataDir(Context context, DiscRegion region) {
+        if (!BuildConfig.DUAL) return baseDir(context);
+        File dir = new File(baseDir(context), region.id);
         dir.mkdirs();
         return dir;
     }
@@ -47,7 +77,7 @@ final class AppFiles {
         return dir;
     }
 
-    static File runtimeDir(Context context) { return new File(context.getFilesDir(), "runtime"); }
+    static File runtimeDir(Context context) { return new File(context.getFilesDir(), BuildConfig.DUAL && isPal(context) ? "runtime-pal" : "runtime"); }
 
     /** An extracted disc: sys/main.dol and the files/ tree. */
     static boolean isGameRoot(File dir) {
@@ -58,42 +88,72 @@ final class AppFiles {
 
     /** Imported, and the one game and revision this port runs. */
     static boolean gameReady(Context context) {
-        return hasGameData(context) && gameProblem(gameDir(context)) == null;
+        return hasGameData(context) && gameProblem(gameDir(context), active(context)) == null;
     }
 
-    /** Why the extracted game at `root` can't be played, or null when it can. */
-    static String gameProblem(File root) {
-        if (!isGameRoot(root)) {
-            return "That isn't an extracted game: it needs the files and sys folders Dolphin's "
-                    + "Extract Entire Disc makes.";
-        }
-        final byte[] header = new byte[8];
-        try (InputStream in = new FileInputStream(new File(root, "sys/boot.bin"))) {
-            if (readFully(in, header) < header.length) {
-                return "Its sys/boot.bin is too short, so the game can't be identified.";
+    static String gameProblem(File root) { return gameProblem(root, null); }
+
+    static String gameProblem(File root, DiscRegion expected) {
+        if (!isGameRoot(root)) return "The extracted game needs sys/main.dol and the files folder.";
+        try {
+            DiscRegion region = DiscRegion.extracted(root);
+            checkSupported(region);
+            if (expected != null && region != expected) return "The installed game is in the wrong region folder.";
+            if (BuildConfig.DUAL || BuildConfig.PAL) {
+                File dol = new File(root, "sys/main.dol");
+                long time = dol.lastModified(), size = dol.length();
+                if (expected != null && dol.equals(verifiedDol) && time == verifiedTime && size == verifiedSize) return null;
+                region.verifyExecutable(dol);
+                if (expected != null) {
+                    verifiedDol = dol;
+                    verifiedTime = time;
+                    verifiedSize = size;
+                }
             }
+            return null;
         } catch (IOException e) {
-            return "It has no sys/boot.bin, so the game can't be identified.";
+            return "Cannot verify the game. " + e.getMessage();
         }
-        return headerProblem(header);
     }
 
-    /**
-     * The first 8 bytes of sys/boot.bin name the game (6 characters) and its revision (byte 7).
-     * This port runs only the USA disc, revision 1: other revisions put the game's code elsewhere.
-     */
-    static String headerProblem(byte[] header) {
-        final String id = new String(header, 0, 6, StandardCharsets.US_ASCII);
-        final int revision = header[7] & 0xFF;
-        if (!id.equals("RSBE01")) {
-            return "That is " + id.trim() + ", not Super Smash Bros. Brawl for the USA (RSBE01). "
-                    + "This port runs only the USA disc, revision 1.";
+    private static void checkSupported(DiscRegion region) throws IOException {
+        if (!BuildConfig.DUAL && (region == DiscRegion.PAL) != BuildConfig.PAL) {
+            throw new IOException(BuildConfig.PAL ? "Use the European RSBP01 disc, revision 1."
+                    : "Use the USA RSBE01 disc, revision 1.");
         }
-        if (revision != 1) {
-            return "That is Super Smash Bros. Brawl revision " + revision + ". This port runs only "
-                    + "revision 1 (Dolphin shows it under Properties > Info).";
+    }
+
+    static String headerProblem(byte[] header, boolean outer) {
+        try {
+            checkSupported(DiscRegion.detect(header, outer));
+            return null;
+        } catch (IOException e) {
+            return e.getMessage();
         }
-        return null;
+    }
+
+    /** Stage first. Select the detected region only after its files have passed validation. */
+    static DiscRegion installGame(Context context, File root, DiscRegion outer) throws IOException {
+        String problem = gameProblem(root);
+        if (problem != null) throw new IOException(problem);
+        DiscRegion region = DiscRegion.extracted(root);
+        if (outer != null && region != outer) throw new IOException("Disc and game partition regions disagree.");
+        File dir = dataDir(context, region);
+        File game = new File(dir, "game");
+        File backup = new File(dir, "game.previous");
+        if (backup.exists() && !game.exists() && !backup.renameTo(game)) {
+            throw new IOException("Could not recover the previous installation.");
+        }
+        if (backup.exists()) deleteRecursively(backup);
+        if (game.exists() && !game.renameTo(backup)) throw new IOException("Cannot retain the previous game.");
+        if (!root.renameTo(game)) {
+            if (backup.exists() && !backup.renameTo(game)) throw new IOException("Previous game retained in game.previous.");
+            throw new IOException("Cannot move the imported game into place.");
+        }
+        verifiedDol = null;
+        select(context, region);
+        deleteRecursively(backup);
+        return region;
     }
 
     static int readFully(InputStream in, byte[] buffer) throws IOException {
@@ -120,7 +180,7 @@ final class AppFiles {
         if (!dir.mkdirs() && !dir.isDirectory()) {
             throw new IOException("cannot create " + dir);
         }
-        copyAssetTree(context.getAssets(), "runtime", dir);
+        copyAssetTree(context.getAssets(), BuildConfig.DUAL && isPal(context) ? "runtime-pal" : "runtime", dir);
         writeText(stampFile, stamp);
     }
 
@@ -154,7 +214,7 @@ final class AppFiles {
                 + "\n[discord]\nenabled = false\n"
                 + "\n[paths]\n"
                 + "dvd_root = '" + game + "'\n";
-        writeText(config, text + keptSections(config));
+        writeText(config, text + keptSections(config, isPal(context) ? settings.languageCode() : null));
     }
 
     /** The SD card folder Config.toml's [mods] sd_codes names: "" = the first build found, "vanilla" = no mods. */
@@ -206,19 +266,19 @@ final class AppFiles {
         if (top == null) return builds;
         java.util.Arrays.sort(top);
         for (File dir : top) {
-            if (hasCodes(dir)) { builds.add(dir.getName()); continue; }
+            if (hasCodes(dir, modCodes(context))) { builds.add(dir.getName()); continue; }
             final File[] inner = dir.listFiles(File::isDirectory);
             if (inner == null) continue;
             java.util.Arrays.sort(inner);
-            for (File sub : inner) if (hasCodes(sub)) builds.add(dir.getName() + "/" + sub.getName());
+            for (File sub : inner) if (hasCodes(sub, modCodes(context))) builds.add(dir.getName() + "/" + sub.getName());
         }
         return builds;
     }
 
-    private static boolean hasCodes(File dir) {
+    private static boolean hasCodes(File dir, String codes) {
         final String[] names = dir.list();
         if (names == null) return false;
-        for (String n : names) if (n.equalsIgnoreCase("RSBE01.GCT")) return true;
+        for (String n : names) if (n.equalsIgnoreCase(codes)) return true;
         return false;
     }
 
@@ -239,26 +299,36 @@ final class AppFiles {
     private static final java.util.Set<String> APP_TABLES =
             new java.util.HashSet<>(java.util.Arrays.asList("video", "audio", "network", "discord", "paths"));
 
-    private static String keptSections(File config) {
-        if (!config.isFile()) return "";
+    private static String keptSections(File config, String language) {
+        String languageLine = language == null ? "" : "language = '" + language + "'\n";
+        String newGameTable = language == null ? "" : "\n[game]\n" + languageLine;
+        if (!config.isFile()) return newGameTable;
         final StringBuilder kept = new StringBuilder();
         try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
                 new java.io.FileInputStream(config), java.nio.charset.StandardCharsets.UTF_8))) {
             boolean keep = false;
+            boolean gameTable = false;
             String line;
             while ((line = in.readLine()) != null) {
                 final String trimmed = line.trim();
                 if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
                     final String name = trimmed.substring(1, trimmed.length() - 1).trim();
+                    gameTable = language != null && name.equals("game");
                     keep = !APP_TABLES.contains(name);
                     if (keep) kept.append('\n');
+                    if (gameTable) {
+                        kept.append(line).append('\n').append(languageLine);
+                        newGameTable = "";
+                        continue;
+                    }
                 }
+                if (gameTable && trimmed.matches("language\\s*=.*")) continue;
                 if (keep) kept.append(line).append('\n');
             }
         } catch (IOException e) {
             android.util.Log.w("NSMBW", "could not read the old Config.toml", e);
         }
-        return kept.toString();
+        return kept.append(newGameTable).toString();
     }
 
     private static String apkStamp(Context context) {

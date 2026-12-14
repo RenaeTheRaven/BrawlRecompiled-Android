@@ -31,7 +31,7 @@ public final class AppFilesProvider extends DocumentsProvider {
         Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS, Document.COLUMN_SIZE,
     };
 
-    private File base() { return AppFiles.dataDir(getContext()); }
+    private File base() { return AppFiles.baseDir(getContext()); }
 
     static String rootDocumentId() { return ROOT + ":"; }
 
@@ -73,7 +73,7 @@ public final class AppFilesProvider extends DocumentsProvider {
                 .add(Root.COLUMN_ROOT_ID, ROOT)
                 .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_SUPPORTS_IS_CHILD | Root.FLAG_LOCAL_ONLY)
                 .add(Root.COLUMN_ICON, R.mipmap.ic_launcher)
-                .add(Root.COLUMN_TITLE, getContext().getString(R.string.app_name))
+                .add(Root.COLUMN_TITLE, getContext().getApplicationInfo().loadLabel(getContext().getPackageManager()))
                 .add(Root.COLUMN_SUMMARY, "Mods (SD), saves, settings and crash logs")
                 .add(Root.COLUMN_DOCUMENT_ID, rootDocumentId())
                 .add(Root.COLUMN_AVAILABLE_BYTES, base().getFreeSpace());
@@ -108,7 +108,7 @@ public final class AppFilesProvider extends DocumentsProvider {
         if (!isRoot) flags |= Document.FLAG_SUPPORTS_DELETE | Document.FLAG_SUPPORTS_RENAME | Document.FLAG_SUPPORTS_MOVE;
         result.newRow()
                 .add(Document.COLUMN_DOCUMENT_ID, idOf(file))
-                .add(Document.COLUMN_DISPLAY_NAME, isRoot ? getContext().getString(R.string.app_name) : file.getName())
+                .add(Document.COLUMN_DISPLAY_NAME, isRoot ? getContext().getApplicationInfo().loadLabel(getContext().getPackageManager()) : file.getName())
                 .add(Document.COLUMN_MIME_TYPE, mimeOf(file))
                 .add(Document.COLUMN_LAST_MODIFIED, file.lastModified())
                 .add(Document.COLUMN_FLAGS, flags)

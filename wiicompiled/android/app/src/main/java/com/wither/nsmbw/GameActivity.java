@@ -119,7 +119,7 @@ public final class GameActivity extends SDLActivity
     /** SDL is linked into libmain.so, so that one library is all there is to load. */
     @Override
     protected String[] getLibraries() {
-        return new String[] {"main"};
+        return new String[] {BuildConfig.DUAL ? AppFiles.active(this).library : "main"};
     }
 
     /**
@@ -127,6 +127,7 @@ public final class GameActivity extends SDLActivity
      * on this phone (DeviceBuilder), loaded from the app's files.
      */
     private String phoneBuiltLibrary() {
+        if (BuildConfig.DUAL) return null;
         if (new java.io.File(getApplicationInfo().nativeLibraryDir, "libmain.so").isFile()) return null;
         final java.io.File built = com.wither.nsmbw.build.DeviceBuilder.builtLibrary(this);
         return built != null ? built.getPath() : null;

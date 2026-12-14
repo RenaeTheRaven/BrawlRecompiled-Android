@@ -2,12 +2,46 @@ plugins {
     id 'com.android.application'
 }
 
+// A PAL build needs the separately translated native library, never the US builder kit.
+def dualDir = project.findProperty("dualNative")
+def palDir = project.findProperty("palNative")
+if (dualDir != null) {
+    dualDir = file(dualDir).absolutePath
+    if (palDir != null || project.hasProperty("builder") ||
+            !["libmain.so", "libpal.so", "libpng16.so"].every { file("$dualDir/jniLibs/arm64-v8a/$it").isFile() }) {
+        throw new GradleException("The dual-region PC build requires both staged engines")
+    }
+    layout.buildDirectory.set(file("$dualDir/gradle-build"))
+}
+if (palDir != null) {
+    palDir = file(palDir).absolutePath
+    layout.buildDirectory.set(file("$palDir/gradle-build"))
+}
+if (palDir && (project.hasProperty("builder") || !file("$palDir/jniLibs/arm64-v8a/libmain.so").isFile()
+        || !file("$palDir/RSBP01").isFile())) {
+    throw new GradleException("PAL requires a staged European PC build")
+}
+
 android {
+    buildFeatures { buildConfig true }
     namespace 'com.wither.nsmbw'
     compileSdk 34
 
     defaultConfig {
         applicationId 'local.brawlrecompiled'
+        buildConfigField 'boolean', 'PAL', palDir ? 'true' : 'false'
+        buildConfigField 'boolean', 'DUAL', dualDir ? 'true' : 'false'
+        if (dualDir) {
+            applicationIdSuffix '.dual'
+            versionNameSuffix '-dual-test'
+            manifestPlaceholders = [appLabel: 'Brawl Recompiled US + PAL']
+        } else if (palDir) {
+            applicationIdSuffix '.pal'
+            versionNameSuffix '-pal-test'
+            manifestPlaceholders = [appLabel: 'Brawl Recompiled PAL']
+        } else {
+            manifestPlaceholders = [appLabel: '@string/app_name']
+        }
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
@@ -45,8 +79,8 @@ android {
         main {
             // libmain.so and the runtime's data files are staged by tools/stage-android.ps1 from
             // the native build (wiicompiled/android-build); they are not checked in.
-            jniLibs.srcDirs = [onDeviceBuilder ? '../native-builder/jniLibs' : '../native/jniLibs']
-            assets.srcDirs = [onDeviceBuilder ? '../native-builder/assets' : '../native/assets']
+            jniLibs.srcDirs = [dualDir ? "$dualDir/jniLibs" : palDir ? "$palDir/jniLibs" : onDeviceBuilder ? '../native-builder/jniLibs' : '../native/jniLibs']
+            assets.srcDirs = [dualDir ? "$dualDir/assets" : palDir ? "$palDir/assets" : onDeviceBuilder ? '../native-builder/assets' : '../native/assets']
         }
     }
 

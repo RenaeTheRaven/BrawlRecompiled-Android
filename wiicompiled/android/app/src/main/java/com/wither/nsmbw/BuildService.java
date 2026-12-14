@@ -113,7 +113,7 @@ public final class BuildService extends Service {
         try {
             if (!image.isEmpty()) {
                 importImage(image);
-                result = "The game is imported.";
+                result = "Imported " + AppFiles.active(this).label + ". Tap Play to start.";
             }
             if (build && !cancelled) {
                 final DeviceBuilder b = new DeviceBuilder(this, new DeviceBuilder.Listener() {
@@ -192,9 +192,9 @@ public final class BuildService extends Service {
             final WiiDisc disc = new WiiDisc(WiiDisc.files(channels));
             final String id = disc.gameId();
             final byte[] header = (id + "\0" + (char) disc.revision()).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
-            final String problem = AppFiles.headerProblem(header);
+            final String problem = AppFiles.headerProblem(header, true);
             if (problem != null) throw new IOException(problem);
-            final File staging = new File(AppFiles.dataDir(this), "game.importing");
+            final File staging = new File(AppFiles.baseDir(this), "game.importing");
             AppFiles.deleteRecursively(staging);
             if (new StatFs(AppFiles.dataDir(this).getPath()).getAvailableBytes() < (8L << 30)) {
                 throw new IOException("not enough free space: extracting the game needs about 8 GB free");
@@ -206,14 +206,11 @@ public final class BuildService extends Service {
                 notifyProgress(false);
                 return !cancelled;
             });
-            final String bad = AppFiles.gameProblem(staging);
-            if (bad != null) {
+            try {
+                AppFiles.installGame(this, staging, DiscRegion.detect(header, true));
+            } finally {
                 AppFiles.deleteRecursively(staging);
-                throw new IOException(bad);
             }
-            final File game = AppFiles.gameDir(this);
-            AppFiles.deleteRecursively(game);
-            if (!staging.renameTo(game)) throw new IOException("cannot move the extracted game into place");
         } finally {
             for (ParcelFileDescriptor p : pfds) {
                 try {

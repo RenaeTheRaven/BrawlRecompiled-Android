@@ -60,8 +60,11 @@ public final class LauncherActivity extends Activity {
 
     static final String PROJECT_URL = "https://github.com/WitherBlitz/NSMB-Wii-Multiplayer-Recompilation";
 
+    private static final String DISC = BuildConfig.DUAL ? "USA or Europe/Australia (revision 1)"
+            : BuildConfig.PAL ? "Europe/Australia (RSBP01, revision 1)"
+            : "USA (RSBE01, revision 1)";
     private static final String DOLPHIN_STEPS =
-            "Use your own USA Super Smash Bros. Brawl (RSBE01, revision 1). Easiest: in Dolphin on a "
+            "Use your own Super Smash Bros. Brawl for " + DISC + ". Easiest: in Dolphin on a "
             + "computer, right-click the game, choose Properties, Filesystem, then right-click the disc and "
             + "choose Extract Entire Disc. Copy that folder (or a zip of it) to this phone and tap Import. "
             + "Dolphin shows the revision under Properties > Info.";
@@ -71,6 +74,7 @@ public final class LauncherActivity extends Activity {
 
     private TextView status;
     private Button play;
+    private Button switchDisc;
     private View steps;
     // The on-device builder (an APK without the prebuilt game): build button and progress.
     private Button build;
@@ -125,6 +129,19 @@ public final class LauncherActivity extends Activity {
         play = button("Play");
         play.setOnClickListener(v -> Screens.startGame(this));
         column.addView(play);
+        switchDisc = button("Switch disc");
+        switchDisc.setOnClickListener(v -> {
+            DiscRegion other = otherDisc();
+            String problem = AppFiles.gameProblem(new File(AppFiles.dataDir(this, other), "game"), other);
+            try {
+                if (problem != null) throw new IOException(problem);
+                AppFiles.select(this, other);
+                refresh();
+            } catch (IOException e) {
+                new AlertDialog.Builder(this).setMessage(e.getMessage()).setPositiveButton("OK", null).show();
+            }
+        });
+        column.addView(switchDisc);
 
         build = button("Build the Game");
         build.setOnClickListener(v -> startBuild(new ArrayList<>()));
@@ -195,7 +212,7 @@ public final class LauncherActivity extends Activity {
                 + "2. Open Filesystem, right-click the disc at the top and choose Extract Entire Disc.\n"
                 + "3. Copy that folder (or a zip of it) to this phone.\n"
                 + "4. Tap Import from Extracted Game Data Folder… or Import Game Data Zip… below and choose it.\n\n"
-                + "Use the USA disc, revision 1 (RSBE01): Dolphin shows the revision under Properties > Info.", 15);
+                + "Use the disc for " + DISC + ": Dolphin shows the revision under Properties > Info.", 15);
         stepsText.setGravity(Gravity.START);
         stepsText.setPadding(0, dp(6), 0, 0);
         stepsText.setLineSpacing(dp(3), 1f);
@@ -204,7 +221,7 @@ public final class LauncherActivity extends Activity {
         column.addView(stepsBox, new LinearLayout.LayoutParams(Math.min(dp(560),
                 getResources().getDisplayMetrics().widthPixels - 2 * pad), LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        final TextView importHelp = text("Import your own Super Smash Bros. Brawl (USA, RSBE01) once. "
+        final TextView importHelp = text("Import your own Super Smash Bros. Brawl for " + DISC + " once. "
                 + "Easiest: the folder Dolphin's Extract Entire Disc makes (DATA, or the folder that holds it), "
                 + "or a zip of that folder. Your saves are kept.", 13);
         importHelp.setTextColor(Color.rgb(170, 178, 186));
@@ -364,6 +381,7 @@ public final class LauncherActivity extends Activity {
 
     private void updateBuildViews() {
         final boolean running = BuildService.status().running;
+        switchDisc.setEnabled(!running);
         buildBox.setVisibility(running ? View.VISIBLE : View.GONE);
         final boolean ready = AppFiles.gameReady(this);
         build.setVisibility(builderEdition() && ready && !running && !gameBuilt() ? View.VISIBLE : View.GONE);
@@ -387,11 +405,20 @@ public final class LauncherActivity extends Activity {
         skip.setText("Skip Start Menu: " + (settings.skipStartMenu() ? "On" : "Off"));
     }
 
+    private DiscRegion otherDisc() {
+        return AppFiles.isPal(this) ? DiscRegion.USA : DiscRegion.PAL;
+    }
+
     private void refresh() {
+        DiscRegion active = AppFiles.active(this);
+        boolean canSwitch = BuildConfig.DUAL && AppFiles.isGameRoot(new File(AppFiles.dataDir(this, otherDisc()), "game"));
+        switchDisc.setVisibility(canSwitch ? View.VISIBLE : View.GONE);
+        if (canSwitch) switchDisc.setText("Switch to " + otherDisc().label);
         final boolean present = AppFiles.hasGameData(this);
-        final String problem = present ? AppFiles.gameProblem(AppFiles.gameDir(this)) : null;
+        final String problem = present ? AppFiles.gameProblem(AppFiles.gameDir(this), active) : null;
         if (!present) {
-            status.setText(builderEdition()
+            status.setText(BuildConfig.DUAL ? "Import a USA or European disc image (.iso or .wbfs), folder or ZIP. The region is detected automatically."
+                    : builderEdition()
                     ? "No game yet. Import your disc image (.wbfs or .iso), or the folder Dolphin extracted: "
                       + "the app then builds the game from it, once."
                     : "No game data yet. Import the folder Dolphin made, or a zip of it.");
@@ -405,7 +432,8 @@ public final class LauncherActivity extends Activity {
                     + "translates and compiles it, which takes a while (keep it charging). You can leave the app "
                     + "while it builds.");
         } else {
-            status.setText("Game data is installed and checked.");
+            status.setText(BuildConfig.DUAL ? active.label + " (" + active.id + ") · Ready to play"
+                    : "Game data is installed and checked.");
         }
         updateBuildViews();
         steps.setVisibility(present && problem == null ? View.GONE : View.VISIBLE);
@@ -565,21 +593,14 @@ public final class LauncherActivity extends Activity {
         }, "game-import").start();
     }
 
-    private File stagingDir() { return new File(AppFiles.dataDir(this), "game.importing"); }
+    private File stagingDir() { return new File(AppFiles.baseDir(this), "game.importing"); }
 
     /** The checked game at `root` (inside the staging folder) becomes the game; saves stay. */
     private String install(File root, int fileCount) throws IOException {
         final File staging = stagingDir();
-        final String problem = AppFiles.gameProblem(root);
-        if (problem != null) {
-            AppFiles.deleteRecursively(staging);
-            return problem + "\n\nNothing was changed.";
-        }
-        final File game = AppFiles.gameDir(this);
-        AppFiles.deleteRecursively(game);
-        if (!root.renameTo(game)) throw new IOException("cannot move the imported data into place");
+        DiscRegion region = AppFiles.installGame(this, root, null);
         AppFiles.deleteRecursively(staging);
-        return "Imported " + fileCount + " files. "
+        return "Imported " + region.label + " (" + fileCount + " files). "
                 + (gameBuilt() ? "Tap Play to start." : "Tap Build the Game to make it playable on this phone.");
     }
 
@@ -643,7 +664,7 @@ public final class LauncherActivity extends Activity {
                 return "That folder's sys/boot.bin is too short, so the game can't be identified.";
             }
         }
-        return AppFiles.headerProblem(header);
+        return AppFiles.headerProblem(header, false);
     }
 
     /** A zip of the folder Dolphin extracted: unpacked into the staging folder, checked, swapped in. */
@@ -791,9 +812,11 @@ public final class LauncherActivity extends Activity {
         startActivityForResult(intent, REQUEST_MOD_ZIP);
     }
 
-    private static final String NO_BUILD = "No Wii SD card build in there (no RSBE01.GCT). Use the mod's Wii "
+    private String noBuild() {
+        return "No Wii SD card build in there (no " + AppFiles.modCodes(this) + "). Use the mod's Wii "
             + "(console) download. A .rar or .7z must be extracted first, with a file manager that can, and the "
             + "extracted folder picked here.";
+    }
 
     private File modStagingDir() { return new File(AppFiles.dataDir(this), "mod.importing"); }
 
@@ -808,13 +831,13 @@ public final class LauncherActivity extends Activity {
             final List<Entry> next = new ArrayList<>();
             for (Entry dir : level) {
                 for (Entry e : list(resolver, tree, dir.id)) {
-                    if (!e.directory && e.name.equalsIgnoreCase("RSBE01.GCT") && build == null) build = dir;
+                    if (!e.directory && e.name.equalsIgnoreCase(AppFiles.modCodes(this)) && build == null) build = dir;
                     if (e.directory && !e.name.equals("__MACOSX")) next.add(e);
                 }
             }
             level = next;
         }
-        if (build == null) return NO_BUILD + "\n\nNothing was changed.";
+        if (build == null) return noBuild() + "\n\nNothing was changed.";
         final List<String[]> files = new ArrayList<>();
         collect(resolver, tree, build.id, "", files);
         final File target = new File(AppFiles.modsDir(this), build.name);
@@ -880,7 +903,7 @@ public final class LauncherActivity extends Activity {
                 if (children == null) continue;
                 java.util.Arrays.sort(children);
                 for (File c : children) {
-                    if (c.isFile() && c.getName().equalsIgnoreCase("RSBE01.GCT") && build == null) build = dir;
+                    if (c.isFile() && c.getName().equalsIgnoreCase(AppFiles.modCodes(this)) && build == null) build = dir;
                     if (c.isDirectory() && !c.getName().equals("__MACOSX")) next.add(c);
                 }
             }
@@ -901,7 +924,7 @@ public final class LauncherActivity extends Activity {
         }
         if (build == null) {
             AppFiles.deleteRecursively(staging);
-            return NO_BUILD + "\n\nNothing was changed.";
+            return noBuild() + "\n\nNothing was changed.";
         }
         final int moved = moveInto(build, new File(AppFiles.modsDir(this), build.getName()));
         AppFiles.deleteRecursively(staging);
