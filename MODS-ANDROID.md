@@ -5,6 +5,8 @@ Legacy XP) from a virtual SD card, the way a Wii does. You install a mod from in
 folders. Mods need no rebuild of the game.
 
 You need builder **0.5.9 or newer** and a game that is already built (the start screen shows **Play**).
+For the tested US Smash Universe card, import the full RAW image with its codes, gameconfig.txt and PROJECTM/pf files. The launcher recognizes the exact code list and runs part of the battle module in the interpreter to correct airborne movement. Check mod diagnostics for the compatibility message.
+
 
 ## Mods in builder 0.5.11 and later
 

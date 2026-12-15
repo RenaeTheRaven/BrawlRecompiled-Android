@@ -5,7 +5,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
@@ -171,19 +170,21 @@ final class RawMod {
     String extract(File staging, String codes, IntConsumer progress) throws IOException {
         Entry top = new Entry();
         top.cluster = rootCluster;
-        ArrayDeque<Entry> queue = new ArrayDeque<>();
-        queue.add(top);
-        while (!queue.isEmpty()) {
-            Entry dir = queue.remove();
-            for (Entry e : list(dir)) {
-                if (e.directory && e.depth < 5) queue.add(e);
-                if (!e.directory && e.name.equalsIgnoreCase(codes)) {
-                    copy(dir, staging, new byte[clusterBytes], progress);
-                    return dir.name;
-                }
+        ModLayout<Entry> layout = ModLayout.find(top, codes, this::list, e -> e.name, e -> e.directory);
+        if (layout == null) throw new IOException("No Wii mod found in this image (missing " + codes + ").");
+        byte[] buffer = new byte[clusterBytes];
+        copy(layout.assets, staging, buffer, progress);
+        if (layout.externalCodes != null)
+            copyFile(layout.externalCodes, new File(staging, codes), buffer, progress);
+        if (layout.externalConfig != null) {
+            File config = new File(staging, "gc.txt");
+            if (layout.externalCodes == null) {
+                java.nio.file.Files.copy(new File(staging, layout.externalConfig.name).toPath(), config.toPath());
+            } else {
+                copyFile(layout.externalConfig, config, buffer, progress);
             }
         }
-        throw new IOException("No Wii mod found in this image (missing " + codes + ").");
+        return layout.assets.name;
     }
 
     private void copy(Entry dir, File folder, byte[] buffer, IntConsumer progress) throws IOException {
@@ -192,21 +193,25 @@ final class RawMod {
             if (e.directory) {
                 if (!target.mkdir()) throw new IOException("Cannot create " + target);
                 copy(e, target, buffer, progress);
-                continue;
+            } else {
+                copyFile(e, target, buffer, progress);
             }
-            if (!target.createNewFile()) throw new IOException("Duplicate SD filename " + e.name);
-            try (FileOutputStream out = new FileOutputStream(target)) {
-                int c = e.cluster;
-                long left = e.size;
-                while (left > 0) {
-                    block(c, buffer);
-                    int n = (int) Math.min(left, buffer.length);
-                    out.write(buffer, 0, n);
-                    left -= n;
-                    if (left > 0) c = next(c);
-                }
-            }
-            progress.accept(++files);
         }
+    }
+
+    private void copyFile(Entry e, File target, byte[] buffer, IntConsumer progress) throws IOException {
+        if (!target.createNewFile()) throw new IOException("Duplicate SD filename " + e.name);
+        try (FileOutputStream out = new FileOutputStream(target)) {
+            int c = e.cluster;
+            long left = e.size;
+            while (left > 0) {
+                block(c, buffer);
+                int n = (int) Math.min(left, buffer.length);
+                out.write(buffer, 0, n);
+                left -= n;
+                if (left > 0) c = next(c);
+            }
+        }
+        progress.accept(++files);
     }
 }

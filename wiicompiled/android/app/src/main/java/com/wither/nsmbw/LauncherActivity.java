@@ -873,9 +873,7 @@ public final class LauncherActivity extends Activity {
     }
 
     // --- mods ----------------------------------------------------------------------------------
-    // A mod's Wii download goes onto the SD card as its build folder: the shallowest folder holding RSBE01.GCT
-    // (rex_, Project+, P+Ex...), as the game's own "Add a mod" does on a PC. Files already there are replaced and
-    // others kept, so costumes added to a build's pf folder stay.
+    // ModLayout resolves self-contained and split builds. Preserve existing add-ons on update.
 
     /** Settings > Mods > Add a mod: a .zip of the mod's Wii download, or the folder it was extracted to. */
     void pickMod(boolean zip) {
@@ -902,23 +900,16 @@ public final class LauncherActivity extends Activity {
     private String copyModFolder(Uri tree, Progress progress) throws IOException {
         final ContentResolver resolver = getContentResolver();
         final String rootId = DocumentsContract.getTreeDocumentId(tree);
-        // Breadth first, so the shallowest build wins.
-        List<Entry> level = new ArrayList<>();
-        level.add(new Entry(rootId, treeName(resolver, tree, rootId), true));
-        Entry build = null;
-        for (int depth = 0; depth < 5 && build == null && !level.isEmpty(); ++depth) {
-            final List<Entry> next = new ArrayList<>();
-            for (Entry dir : level) {
-                for (Entry e : list(resolver, tree, dir.id)) {
-                    if (!e.directory && e.name.equalsIgnoreCase(AppFiles.modCodes(this)) && build == null) build = dir;
-                    if (e.directory && !e.name.equals("__MACOSX")) next.add(e);
-                }
-            }
-            level = next;
-        }
-        if (build == null) return noBuild();
+        String codes = AppFiles.modCodes(this);
+        Entry root = new Entry(rootId, treeName(resolver, tree, rootId), true);
+        ModLayout<Entry> layout = ModLayout.find(root, codes, dir -> list(resolver, tree, dir.id),
+                e -> e.name, e -> e.directory);
+        if (layout == null) return noBuild();
+        Entry build = layout.assets;
         final List<String[]> files = new ArrayList<>();
         collect(resolver, tree, build.id, "", files);
+        if (layout.externalCodes != null) files.add(new String[] {layout.externalCodes.id, codes});
+        if (layout.externalConfig != null) files.add(new String[] {layout.externalConfig.id, "gc.txt"});
         final File target = new File(AppFiles.modsDir(this), build.name);
         for (int i = 0; i < files.size(); ++i) {
             final File out = new File(target, files.get(i)[1]);
@@ -1007,22 +998,7 @@ public final class LauncherActivity extends Activity {
                 }
             }
         }
-        File build = null;
-        List<File> level = new ArrayList<>();
-        level.add(staging);
-        for (int depth = 0; depth < 5 && build == null && !level.isEmpty(); ++depth) {
-            final List<File> next = new ArrayList<>();
-            for (File dir : level) {
-                final File[] children = dir.listFiles();
-                if (children == null) continue;
-                java.util.Arrays.sort(children);
-                for (File c : children) {
-                    if (c.isFile() && c.getName().equalsIgnoreCase(AppFiles.modCodes(this)) && build == null) build = dir;
-                    if (c.isDirectory() && !c.getName().equals("__MACOSX")) next.add(c);
-                }
-            }
-            level = next;
-        }
+        File build = ModLayout.prepareZip(staging, AppFiles.modCodes(this));
         // The codes at the top of the zip: the build is named after the zip.
         if (build != null && build.equals(staging)) {
             String name = new File(zip.getLastPathSegment() == null ? "mod" : zip.getLastPathSegment()).getName();
@@ -1065,9 +1041,10 @@ public final class LauncherActivity extends Activity {
     }
 
     private String modAdded(String name, int files) throws IOException {
+        ModDiagnostics check = ModDiagnostics.inspect(AppFiles.modsDir(this), AppFiles.active(this).id,
+                name, AppFiles.modBuilds(this));
+        if (check.hasWarnings()) return "Copied " + files + " files. Mod selection unchanged.\n\n" + check.report();
         AppFiles.setModBuild(this, name);
-        ModDiagnostics check = AppFiles.checkMods(this);
-        if (check.hasWarnings()) return "Copied " + files + " files. Check the installation before playing.\n\n" + check.report();
         return "Added " + AppFiles.modBuildLabel(name) + " (" + files + " files) to the SD card, and chose it in "
                 + "Settings > Mods. Tap Play to start it.";
     }

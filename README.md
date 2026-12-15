@@ -126,6 +126,10 @@ Confirm replacement only if you want to replace all progress for the active regi
 The app moves the previous save to **Save backups** in the region's files directory
 (US at the app root, PAL under `RSBP01`). To restore it, import that backup folder.
 
+**Smash Universe (0.5.14)**
+
+For US Brawl, import the complete SD image, ZIP or extracted folder. If an older import only installed the codes folder, reimport the full card and select PROJECTM under **Settings > Mods**. See the [mod guide](MODS-ANDROID.md) for compatibility details.
+
 **Mod diagnostics (0.5.13)**
 
 If the game starts without your mod, open **Settings > Mods > Check mods**.

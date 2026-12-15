@@ -9,6 +9,11 @@ package com.wither.nsmbw;
 import java.io.*;
 public class Check {
     public static void main(String[] args) throws Exception {
+        if (args[0].equals("zip")) {
+            File build = ModLayout.prepareZip(new File(args[1]), "RSBE01.GCT");
+            if (build == null || !build.getName().equals("PROJECTM")) throw new AssertionError(build);
+            return;
+        }
         try (FileInputStream in = new FileInputStream(args[0])) {
             String name = new RawMod(in.getChannel()).extract(new File(args[1]), args.length > 3 ? args[3] : "RSBE01.GCT", n -> {});
             if (!String.valueOf(name).equals(args[2])) throw new AssertionError(name);
@@ -18,7 +23,7 @@ public class Check {
     }
 }
 JAVA
-javac -d "$tmp" wiicompiled/android/app/src/main/java/com/wither/nsmbw/RawMod.java "$tmp/Check.java"
+javac -d "$tmp" wiicompiled/android/app/src/main/java/com/wither/nsmbw/{ModLayout,RawMod}.java "$tmp/Check.java"
 cd "$tmp"
 check() { java -cp . com.wither.nsmbw.Check "$@"; }
 mkdir out root bad
@@ -59,4 +64,26 @@ cmp RSBE01.GCT out/RSBE01.GCT
 test ! -e out/unrelated
 truncate -s 1M full.raw
 check full.raw bad reject
-echo 'RAW mod checks passed'
+# Split Wii layout, including a case-insensitive GCT and a sibling asset tree.
+mkdir split
+truncate -s 96M split.raw
+mkfs.fat -F 32 split.raw
+mmd -i split.raw ::/codes ::/PROJECTM ::/PROJECTM/pf
+mcopy -i split.raw RSBE01.GCT ::/codes/rsbe01.gct
+mcopy -i split.raw payload ::/PROJECTM/pf/asset
+check split.raw bad reject
+printf 'RSBE??:\ncodeliststart = 80566528\ncodelistend = 80597800\n' > gameconfig.txt
+mcopy -i split.raw gameconfig.txt ::/
+check split.raw split PROJECTM
+check split.raw bad reject RSBP01.GCT
+mkdir -p unzip/wrapper/codes unzip/wrapper/PROJECTM/pf
+cp RSBE01.GCT unzip/wrapper/codes/rsbe01.gct
+cp gameconfig.txt unzip/wrapper/
+cp payload unzip/wrapper/PROJECTM/pf/asset
+check zip unzip
+for build in split unzip/wrapper/PROJECTM; do
+    cmp RSBE01.GCT "$build/RSBE01.GCT"
+    cmp gameconfig.txt "$build/gc.txt"
+    cmp payload "$build/pf/asset"
+done
+echo 'RAW and extracted ZIP layout checks passed'

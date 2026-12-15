@@ -1,6 +1,7 @@
 package com.wither.nsmbw;
 
 import java.io.BufferedReader;
+import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -14,6 +15,23 @@ import java.util.Locale;
 final class ModDiagnostics {
     private final StringBuilder details = new StringBuilder();
     private final StringBuilder warnings = new StringBuilder();
+
+    private boolean universe;
+    boolean needsUniverseCompatibility() { return universe; }
+
+    // PROJECTM is shared by many packs. Only the tested US code list needs this workaround.
+    private static boolean isUniverse(File file) {
+        if (file.length() != 93789) return false;
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] bytes = new byte[93789];
+            new DataInputStream(in).readFully(bytes);
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+            return in.read() == -1 && new java.math.BigInteger(1, hash).toString(16)
+                    .equals("36dff13af1ce85f3b86a972d329bba5404f2370550cc6b2826c0748ce8724767");
+        } catch (IOException | java.security.NoSuchAlgorithmException e) {
+            return false;
+        }
+    }
 
     private void warn(String text) { warnings.append("\n• ").append(text); }
     boolean hasWarnings() { return warnings.length() != 0; }
@@ -81,18 +99,27 @@ final class ModDiagnostics {
             return result;
         }
         result.details.append(codes).append(": ").append(gct.length()).append(" bytes\n");
-        try (DataInputStream in = new DataInputStream(new FileInputStream(gct))) {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(gct)))) {
             if (gct.length() < 16 || in.readLong() != 0x00d0c0de00d0c0deL) {
                 result.warn("Invalid Gecko code header. Replace " + codes + " with the original file.");
             } else if (gct.length() % 8 != 0) {
-                result.warn("The code list may be truncated. Re-extract the mod.");
+                if (hasMetadata(in, gct.length(), id)) {
+                    result.details.append("Gecko end marker followed by editor metadata.\n");
+                } else {
+                    result.warn("The code list may be truncated. Re-extract the mod.");
+                }
             }
         } catch (IOException e) {
             result.warn("Cannot read " + codes + ".");
         }
+        result.universe = id.equals("RSBE01") && isUniverse(gct);
+        if (result.universe) result.details.append("Smash Universe movement compatibility enabled.\n");
         result.checkConfig(find(dir, "gc.txt"), id, gct.length());
         File pf = new File(dir, "pf");
         result.details.append("pf folder: ").append(pf.isDirectory() ? "present" : "absent").append("\n");
+        if (dir.getName().equalsIgnoreCase("codes") && !pf.isDirectory() && result.hasWarnings()) {
+            result.warn("For Smash Universe, import the complete SD image or folder containing codes, PROJECTM and gameconfig.txt.");
+        }
         if (dir.getName().equalsIgnoreCase("rex_")) {
             if (!id.equals("RSBE01")) result.warn("REX requires US Brawl.");
             for (String file : new String[]{"pf/system/common2.pac", "pf/module/sy_core.rel"}) {
@@ -103,6 +130,22 @@ final class ModDiagnostics {
         }
         if (!result.hasWarnings()) result.details.append("Basic file checks passed. Launch the game to verify loading.");
         return result;
+    }
+
+    // Some editors append a description table and a NUL-terminated disc ID.
+    // Check the aligned terminator and relative ID offset without changing the GCT.
+    private static boolean hasMetadata(DataInputStream in, long length, String id) throws IOException {
+        if (length > 1024 * 1024) return false;
+        byte[] data = new byte[(int) length];
+        in.readFully(data, 8, data.length - 8);
+        java.nio.ByteBuffer bytes = java.nio.ByteBuffer.wrap(data);
+        int tail = data.length - 7;
+        if (data[data.length - 1] != 0 ||
+                !id.equalsIgnoreCase(new String(data, tail, 6, java.nio.charset.StandardCharsets.US_ASCII))) return false;
+        for (int i = 8; i + 20 <= tail; i += 8) {
+            if (bytes.getLong(i) == 0xf000000000000000L && bytes.getInt(i + 12) == tail - i - 8) return true;
+        }
+        return false;
     }
 
     private void checkConfig(File file, String id, long bytes) {

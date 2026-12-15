@@ -82,6 +82,11 @@ public final class GameActivity extends SDLActivity
             // Read by runtime/src/platform/host_platform.cpp before anything else starts.
             Os.setenv("WIICOMPILED_RUNTIME_DIR", AppFiles.runtimeDir(this).getAbsolutePath(), true);
             Os.setenv("WIICOMPILED_DATA_DIR", AppFiles.dataDir(this).getAbsolutePath(), true);
+            // The translated battle code lets fighters drift upward after jumps in Smash Universe.
+            // Limit the interpreter fallback to this game process and the verified US code list.
+            if (AppFiles.checkMods(this).needsUniverseCompatibility()) {
+                Os.setenv("BRAWL_INTERPRET", "8070A940-80760000", true);
+            }
         } catch (Exception e) {
             Log.e(TAG, "could not prepare the game's files", e);
             Toast.makeText(this, "Could not prepare the game's files: " + e.getMessage(), Toast.LENGTH_LONG).show();
