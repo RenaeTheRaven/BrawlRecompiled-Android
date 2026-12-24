@@ -181,6 +181,30 @@ public final class DeviceBuilder {
             w.println("Brawl Recompiled on-device build, " + jobs + " jobs, " + new java.util.Date());
         }
         logLine("Low-memory build: " + lowMemory);
+        logLine("Build pid=" + android.os.Process.myPid() + " app=" + context.getPackageManager()
+                .getApplicationLabel(context.getApplicationInfo()));
+        final java.util.concurrent.ScheduledExecutorService monitor = Executors.newSingleThreadScheduledExecutor();
+        try {
+            monitor.scheduleWithFixedDelay(this::sampleMemory, 0, 5, java.util.concurrent.TimeUnit.SECONDS);
+            return buildGame(gameRoot, jobs);
+        } finally {
+            monitor.shutdownNow();
+        }
+    }
+
+    private void sampleMemory() {
+        try {
+            ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+            context.getSystemService(ActivityManager.class).getMemoryInfo(info);
+            logLine("[device] " + new java.util.Date() + " MiB total=" + (info.totalMem >> 20)
+                    + " available=" + (info.availMem >> 20) + " threshold=" + (info.threshold >> 20)
+                    + " low=" + info.lowMemory + " storageFree=" + (base.getUsableSpace() >> 20));
+        } catch (RuntimeException ignored) {
+            // Sampling must never interrupt a build.
+        }
+    }
+
+    private File buildGame(File gameRoot, int jobs) throws IOException, InterruptedException {
         final String stamp = kitStamp(context);
         final File free = context.getFilesDir();
         final long needed = 3L << 30;
@@ -409,6 +433,7 @@ public final class DeviceBuilder {
         env.put("HOME", base.getPath());
         env.put("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1");
         env.put("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+        if ("translator".equals(what)) env.put("BRAWL_BUILD_DIAGNOSTICS", "1");
         if (lowMemory && "translator".equals(what)) env.put("BRAWL_LOW_MEMORY", "1");
         if (libraryPath != null) env.put("LD_LIBRARY_PATH", libraryPath);
         final Process p = pb.start();
@@ -429,6 +454,7 @@ public final class DeviceBuilder {
             }
         }
         final int code = p.waitFor();
+        if (code != 0 || "translator".equals(what)) logLine(what + " exit=" + code);
         if (cancelled) throw new InterruptedException();
         if (code != 0) {
             throw new IOException(what + " failed (exit " + code + ")" + (tail.isEmpty() ? "" : ":\n" + String.join("\n", tail)));

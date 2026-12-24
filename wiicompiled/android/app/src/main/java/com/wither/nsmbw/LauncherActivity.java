@@ -315,7 +315,7 @@ public final class LauncherActivity extends Activity {
                 if (raw == null) throw new IOException("could not open the selected file");
                 try (ZipOutputStream zip = new ZipOutputStream(raw)) {
                     zip.putNextEntry(new ZipEntry("diagnostics.txt"));
-                    zip.write((AppDiagnostics.deviceInfo(this) + "\nCollected: " + new Date() + "\n")
+                    zip.write((AppDiagnostics.deviceInfo(this) + AppDiagnostics.exitHistory(this, 0) + "\nCollected: " + new Date() + "\n")
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     zip.closeEntry();
                     zip.putNextEntry(new ZipEntry("mod-diagnostics.txt"));

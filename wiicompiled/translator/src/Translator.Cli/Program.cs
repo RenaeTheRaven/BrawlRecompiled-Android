@@ -65,6 +65,20 @@ var relFile = new Lazy<RelFile?>(LoadRel);
 var image = new Lazy<ProgramImage>(LoadImage);
 // Branch targets outside the loaded image, reported once each (target -> first caller).
 var outOfImageTargets = new System.Collections.Concurrent.ConcurrentDictionary<uint, uint>();
+// Read the translator's own RSS. Android's app process has a separate heap.
+using var memoryTimer = Environment.GetEnvironmentVariable("BRAWL_BUILD_DIAGNOSTICS") == "1"
+    ? new Timer(_ =>
+    {
+        try
+        {
+            var fields = File.ReadLines("/proc/self/status").Where(line =>
+                line.StartsWith("VmRSS:") || line.StartsWith("VmHWM:") || line.StartsWith("VmSwap:"));
+            Console.WriteLine($"[memory] {DateTime.UtcNow:O} {command} pid={Environment.ProcessId} " +
+                $"managed MiB={GC.GetTotalMemory(false) >> 20} {string.Join(" ", fields)}");
+        }
+        catch (Exception) { /* Diagnostics are optional on restricted devices. */ }
+    }, null, 0, 5000)
+    : null;
 var lowMemory = command == "translate-recursive" && Environment.GetEnvironmentVariable("BRAWL_LOW_MEMORY") == "1";
 using var canonicalIrStore = new CanonicalIrStore(lowMemory);
 // Hoisted out of the translator factory so the base pipeline can prewarm the

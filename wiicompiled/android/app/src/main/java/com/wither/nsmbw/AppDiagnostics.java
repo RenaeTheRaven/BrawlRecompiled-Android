@@ -2,6 +2,7 @@ package com.wither.nsmbw;
 
 import android.app.ActivityManager;
 import android.app.Application;
+import android.app.ApplicationExitInfo;
 import android.os.Build;
 import android.os.Process;
 import android.util.Log;
@@ -79,8 +80,9 @@ public final class AppDiagnostics extends Application {
             String started = readMarker(buildMarker);
             StringBuilder report = new StringBuilder("Brawl Recompiled crash report\n")
                     .append("Time: ").append(new Date()).append('\n')
-                    .append("Event: The on-device build process ended without recording completion. Android may have stopped it under memory pressure.\n")
-                    .append("Build started: ").append(started).append(deviceInfo(context));
+                    .append("Event: The on-device build process ended without recording completion.\n")
+                    .append("Build started: ").append(started).append("After restart:\n").append(deviceInfo(context))
+                    .append(exitHistory(context, buildMarker.lastModified()));
             File log = DeviceBuilder.logFile(context);
             if (log.isFile()) report.append("\nLast build output:\n").append(readTail(log, 16000));
             writeCrash(report.toString());
@@ -94,6 +96,39 @@ public final class AppDiagnostics extends Application {
             writeCrash(report);
             gameMarker.delete();
         }
+    }
+
+    // Android may publish an exit record after the next launch. Query again on export.
+    static String exitHistory(android.content.Context context, long since) {
+        StringBuilder out = new StringBuilder("\nAndroid process exits (most recent first)\n");
+        try {
+            ActivityManager am = context.getSystemService(ActivityManager.class);
+            int count = 0;
+            for (ApplicationExitInfo exit : am.getHistoricalProcessExitReasons(context.getPackageName(), 0, 12)) {
+                if (exit.getTimestamp() < since) continue;
+                count++;
+                String reason;
+                switch (exit.getReason()) {
+                    case ApplicationExitInfo.REASON_LOW_MEMORY: reason = "low memory"; break;
+                    case ApplicationExitInfo.REASON_SIGNALED: reason = "signal"; break;
+                    case ApplicationExitInfo.REASON_CRASH_NATIVE: reason = "native crash"; break;
+                    case ApplicationExitInfo.REASON_CRASH: reason = "Java crash"; break;
+                    case ApplicationExitInfo.REASON_ANR: reason = "ANR"; break;
+                    case ApplicationExitInfo.REASON_USER_REQUESTED: reason = "user requested"; break;
+                    case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: reason = "excessive resource usage"; break;
+                    default: reason = "other";
+                }
+                out.append(new Date(exit.getTimestamp())).append(" process=").append(exit.getProcessName())
+                        .append(" pid=").append(exit.getPid()).append(" reason=").append(reason)
+                        .append(" (").append(exit.getReason()).append(") status=").append(exit.getStatus())
+                        .append(" last RSS KiB=").append(exit.getRss()).append(" last PSS KiB=").append(exit.getPss())
+                        .append(" importance=").append(exit.getImportance()).append('\n');
+            }
+            if (count == 0) out.append("No matching exit recorded.\n");
+        } catch (RuntimeException e) {
+            out.append("Exit history unavailable: ").append(e.getClass().getSimpleName()).append('\n');
+        }
+        return out.toString();
     }
 
     private static String readMarker(File marker) {
