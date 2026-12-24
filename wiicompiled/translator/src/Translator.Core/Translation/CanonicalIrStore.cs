@@ -13,27 +13,73 @@ public interface ICanonicalIrProvider
 /// graph is immediately encoded to numeric opcodes and interned string IDs, so
 /// the discovery object graph can be collected without repeating front-end work.
 /// </summary>
-public sealed class CanonicalIrStore : ICanonicalIrProvider
+public sealed class CanonicalIrStore : ICanonicalIrProvider, IDisposable
 {
     public const int FormatVersion = 1;
     private readonly object _gate = new();
     private readonly Dictionary<uint, byte[]> _entries = new();
 
-    public int Count { get { lock (_gate) return _entries.Count; } }
+    private readonly FileStream? _file;
+    private readonly Dictionary<uint, (long Offset, int Length)> _index = new();
+    private readonly Queue<uint> _fifo = new();
+    private readonly int _cacheLimit;
+    private int _cachedBytes;
+
+    public CanonicalIrStore(bool diskBacked = false, int cacheLimit = 128 << 20)
+    {
+        if (!diskBacked) return;
+        _cacheLimit = cacheLimit;
+        var path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        _file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite,
+            FileShare.Delete, 65536, FileOptions.DeleteOnClose);
+        // Android can kill the translator without running Dispose. Unlink now
+        // so even a killed process releases its scratch space on exit.
+        if (!OperatingSystem.IsWindows()) File.Delete(path);
+    }
+
+    public void Dispose() => _file?.Dispose();
+
+    public int Count { get { lock (_gate) return _file is null ? _entries.Count : _index.Count; } }
 
     public void Put(uint entryPoint, IrFunction ssaFunction)
     {
         var encoded = CanonicalIrBinaryCodec.Encode(ssaFunction);
         lock (_gate)
         {
-            _entries[entryPoint] = encoded;
+            if (_file is null)
+            {
+                _entries[entryPoint] = encoded;
+                return;
+            }
+            // Boundary repair can replace a previously decoded function.
+            if (_entries.Remove(entryPoint, out var old)) _cachedBytes -= old.Length;
+            var offset = _file.Seek(0, SeekOrigin.End);
+            _file.Write(encoded);
+            _index[entryPoint] = (offset, encoded.Length);
         }
     }
 
     public bool TryGet(uint entryPoint, out IrFunction function)
     {
         byte[]? encoded;
-        lock (_gate) _entries.TryGetValue(entryPoint, out encoded);
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(entryPoint, out encoded) && _file is not null &&
+                _index.TryGetValue(entryPoint, out var slot))
+            {
+                _file.Position = slot.Offset;
+                encoded = new byte[slot.Length];
+                _file.ReadExactly(encoded);
+                if (encoded.Length <= _cacheLimit)
+                {
+                    while (_cachedBytes > _cacheLimit - encoded.Length)
+                        if (_entries.Remove(_fifo.Dequeue(), out var removed)) _cachedBytes -= removed.Length;
+                    _entries[entryPoint] = encoded;
+                    _fifo.Enqueue(entryPoint);
+                    _cachedBytes += encoded.Length;
+                }
+            }
+        }
         if (encoded is null)
         {
             function = null!;

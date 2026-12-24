@@ -65,7 +65,8 @@ var relFile = new Lazy<RelFile?>(LoadRel);
 var image = new Lazy<ProgramImage>(LoadImage);
 // Branch targets outside the loaded image, reported once each (target -> first caller).
 var outOfImageTargets = new System.Collections.Concurrent.ConcurrentDictionary<uint, uint>();
-var canonicalIrStore = new CanonicalIrStore();
+var lowMemory = command == "translate-recursive" && Environment.GetEnvironmentVariable("BRAWL_LOW_MEMORY") == "1";
+using var canonicalIrStore = new CanonicalIrStore(lowMemory);
 // Hoisted out of the translator factory so the base pipeline can prewarm the
 // recursive ABI cache in one stable pass, exactly like translate-mod does.
 var inferredGuestAbi = new Lazy<InferredGuestFunctionAbiProvider>(() =>
@@ -434,7 +435,7 @@ int RunTranslateRecursive(string[] argsTail)
     }
     var pruneStale = HasFlag(argsTail, "--prune-stale");
     var threadsOption = OptionValue(argsTail, "--threads");
-    var maxThreads = threadsOption != null ? Math.Max(1, ParseInt(threadsOption)) : Math.Max(1, Environment.ProcessorCount);
+    var maxThreads = lowMemory ? 1 : threadsOption != null ? Math.Max(1, ParseInt(threadsOption)) : Math.Max(1, Environment.ProcessorCount);
     // Discovery batches: cheap front-end-only work items, so the batch is sized
     // generously to keep queue overhead off the hot path. Deliberately larger
     // than the mod emission wave below, which carries whole C++ emissions.
@@ -811,6 +812,7 @@ int RunTranslateRecursive(string[] argsTail)
             {
                 var now = (DateTime.Now - startTime).TotalSeconds;
                 Console.WriteLine($"[translator] phase '{label}': {now - lastPhaseSeconds:F1}s (t={now:F1}s)");
+                if (lowMemory) Console.WriteLine($"[translator] managed heap: {GC.GetTotalMemory(false) >> 20} MiB");
                 lastPhaseSeconds = now;
             }
             LogPhase("discovery");
@@ -918,6 +920,7 @@ int RunTranslateRecursive(string[] argsTail)
                 irInstructionCounts[address] = irInstructionCountByIndex[i];
             }
 
+            if (lowMemory) Array.Clear(canonicalByIndex);
             LogPhase("canonical decode + local contracts");
 
             // Compose guest calls in execution order. This preserves a callee
@@ -1148,6 +1151,13 @@ int RunTranslateRecursive(string[] argsTail)
             // Populate the recursive ABI inference cache once, in stable global order, before
             // refinement and parallel emission, so cyclic call graphs don't depend on thread count.
             LogPhase("state-free selection + leaf residency");
+            if (lowMemory)
+            {
+                // Prewarm uses the encoded store. Avoid keeping a second decoded
+                // copy of the whole program alive throughout this pass.
+                canonicalGuestFunctions.Clear();
+                GC.Collect();
+            }
             ReportAbiPrewarm(inferredGuestAbi.Value.Prewarm(emissionAddresses));
             LogPhase("ABI prewarm");
 
@@ -1283,7 +1293,9 @@ int RunTranslateRecursive(string[] argsTail)
                 foreach (var outputGroup in rankedOutputs)
                 {
                     var output = outputGroup.Key;
-                    var targetFunction = canonicalGuestFunctions[target];
+                    if (!canonicalGuestFunctions.TryGetValue(target, out var targetFunction) &&
+                        !canonicalIrStore.TryGet(target, out targetFunction))
+                        throw new InvalidOperationException($"Missing canonical SSA for specialization at 0x{target:X8}.");
                     var entryLive = GuestStateLivenessAnalyzer.Analyze(
                         targetFunction, stateFreeLivenessContracts, output).BlockLiveIn[targetFunction.EntryLabel];
                     var publicContract = guestAbiContracts[target];
@@ -1350,6 +1362,11 @@ int RunTranslateRecursive(string[] argsTail)
             if (stateFreeInterfaceLeaves.Length != 0)
                 Console.WriteLine($"[translator] Derived {stateFreeInterfaceLeaves.Length:N0} state-free interfaces and " +
                                   $"{compactVariantCount:N0} compact call-site specialization(s) from liveness.");
+            if (lowMemory)
+            {
+                irInstructionCounts.Clear();
+                GC.Collect();
+            }
             LogPhase("state-free refinement");
 
             var outputMetadata = outputMetadataPath is null
@@ -1362,7 +1379,10 @@ int RunTranslateRecursive(string[] argsTail)
             // hundred functions and ran only as fast as the slowest straggler. Now each worker
             // publishes into an index slot and a single writer appends in ascending index order,
             // so the bundle stays byte-identical without workers ever waiting on each other.
-            var collectSources = bundleWriter is not null;
+            // Serial Android builds already emit in address order. Write each source
+            // immediately so a slow filesystem cannot build up a queue of strings.
+            var collectSources = !lowMemory && bundleWriter is not null;
+            var undefinedCount = 0;
             var pendingSources = new string?[collectSources ? emissionAddresses.Length : 0];
             // `emissionDone[i]` is published with a release write after the source
             // slot is filled, so the writer's acquire read of it also makes the
@@ -1374,7 +1394,7 @@ int RunTranslateRecursive(string[] argsTail)
             Task? pendingBundleWrite = null;
             try
             {
-                if (bundleWriter is not null && emissionAddresses.Length != 0)
+                if (!lowMemory && bundleWriter is not null && emissionAddresses.Length != 0)
                 {
                     TranslationSourceBundleWriter writer = bundleWriter;
                     // A dedicated thread rather than a pool thread: this task now
@@ -1424,6 +1444,9 @@ int RunTranslateRecursive(string[] argsTail)
                         var options = BuildEmissionOptions(address, stateFreeAbiContracts);
                         if (!canonicalIrStore.TryGet(address, out var canonicalSsa))
                             throw new InvalidOperationException($"Missing canonical SSA for final lowering at 0x{address:X8}.");
+                        if (lowMemory && outputMetadata is not null)
+                            undefinedCount += canonicalSsa.Blocks.Sum(block =>
+                                block.Instructions.Count(static instruction => instruction is IrUndefined));
                         var emitted = translator.Value.LowerCanonical(address, canonicalSsa, options);
                         var path = work.Path;
                         if (outputMetadata is not null)
@@ -1435,7 +1458,14 @@ int RunTranslateRecursive(string[] argsTail)
                             }
                             outputMetadata[i] = metadata;
                         }
-                        if (collectSources)
+                        if (lowMemory)
+                        {
+                            bundleWriter?.Write(new TranslationSourceBundleEntry(address,
+                                Path.GetRelativePath(outDir, path).Replace('\\', '/'), emitted.CxxCode));
+                            if ((i + 1) % 10000 == 0)
+                                Console.WriteLine($"[translator] emitted {i + 1}/{emissionAddresses.Length}, managed heap: {GC.GetTotalMemory(false) >> 20} MiB");
+                        }
+                        else if (collectSources)
                         {
                             pendingSources[i] = emitted.CxxCode;
                             Volatile.Write(ref emissionDone[i], true);
@@ -1482,7 +1512,7 @@ int RunTranslateRecursive(string[] argsTail)
                     : Path.GetRelativePath(
                         Path.GetDirectoryName(Path.GetFullPath(outputMetadataPath!))!,
                         Path.GetFullPath(productionSourceBundlePath)).Replace('\\', '/');
-                var metadataUnsupportedInstructionCount = emissionAddresses.Sum(address =>
+                var metadataUnsupportedInstructionCount = lowMemory ? undefinedCount : emissionAddresses.Sum(address =>
                 {
                     if (!canonicalIrStore.TryGet(address, out var canonicalSsa))
                     {

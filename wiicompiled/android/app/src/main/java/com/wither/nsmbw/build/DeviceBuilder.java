@@ -62,6 +62,7 @@ public final class DeviceBuilder {
 
     private final Context context;
     private final Listener listener;
+    private final boolean lowMemory;
     private final File base, kit, translator, objects, log;
     private volatile boolean cancelled;
     private final List<Process> running = new ArrayList<>();
@@ -73,6 +74,9 @@ public final class DeviceBuilder {
     public DeviceBuilder(Context context, Listener listener) {
         this.context = context.getApplicationContext();
         this.listener = listener;
+        final ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        this.context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
+        lowMemory = memory.totalMem <= (8L << 30);
         base = new File(this.context.getFilesDir(), kitDir(context));
         kit = new File(base, "kit");
         translator = new File(base, "translator");
@@ -171,10 +175,12 @@ public final class DeviceBuilder {
 
     /** Builds from the extracted game at gameRoot (sys/, files/). Returns the installed library. */
     public File build(File gameRoot, int jobs) throws IOException, InterruptedException {
+        if (lowMemory) jobs = 1;
         mkdirs(base);
         try (PrintWriter w = new PrintWriter(new FileOutputStream(log, false))) {
             w.println("Brawl Recompiled on-device build, " + jobs + " jobs, " + new java.util.Date());
         }
+        logLine("Low-memory build: " + lowMemory);
         final String stamp = kitStamp(context);
         final File free = context.getFilesDir();
         final long needed = 3L << 30;
@@ -403,6 +409,7 @@ public final class DeviceBuilder {
         env.put("HOME", base.getPath());
         env.put("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1");
         env.put("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+        if (lowMemory && "translator".equals(what)) env.put("BRAWL_LOW_MEMORY", "1");
         if (libraryPath != null) env.put("LD_LIBRARY_PATH", libraryPath);
         final Process p = pb.start();
         synchronized (running) {

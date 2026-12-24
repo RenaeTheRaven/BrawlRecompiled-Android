@@ -7,8 +7,11 @@ namespace Translator.Tests;
 
 public sealed class CanonicalIrStoreTests
 {
-    [Fact]
-    public void RoundTripFeedsIdenticalFinalLowering()
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(true, 65536)]
+    public void RoundTripFeedsIdenticalFinalLowering(bool diskBacked, int cacheLimit)
     {
         var memory = new byte[8];
         BinaryPrimitives.WriteUInt32BigEndian(memory.AsSpan(0, 4), 0x38630001u); // addi r3,r3,1
@@ -27,7 +30,8 @@ public sealed class CanonicalIrStoreTests
         };
         var direct = translator.Translate(MemoryLayout.RamBase, options);
         var discovery = translator.Discover(MemoryLayout.RamBase, options);
-        var store = new CanonicalIrStore();
+        using var store = new CanonicalIrStore(diskBacked, cacheLimit);
+        Assert.False(store.TryGet(MemoryLayout.RamBase, out _));
         store.Put(MemoryLayout.RamBase, discovery.Ssa.Function);
 
         Assert.Equal(1, store.Count);
