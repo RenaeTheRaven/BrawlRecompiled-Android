@@ -456,7 +456,7 @@ def compile_native(tools, build, jobs):
 def package(tools):
     android = WC / "android"
     (android / "local.properties").write_text("sdk.dir=" + cmake_path(tools.sdk) + "\n")
-    run([tools.gradle, "--no-daemon", "-q", "assembleRelease"], "gradle.log", cwd=android, env=tools.env)
+    run([tools.gradle, "--no-daemon", "-q", "assembleRelease", "-PpersonalBuild"], "gradle.log", cwd=android, env=tools.env)
     DIST.mkdir(exist_ok=True)
     shutil.copyfile(android / "app/build/outputs/apk/release/app-release.apk", APK)
 

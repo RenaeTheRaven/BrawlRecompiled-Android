@@ -31,6 +31,11 @@ if (palDir && (project.hasProperty("builder") || !file("$palDir/jniLibs/arm64-v8
     throw new GradleException("PAL requires a staged European PC build")
 }
 
+def personal = project.hasProperty('personalBuild')
+if (personal && project.hasProperty('builder')) {
+    throw new GradleException('The shareable builder requires release signing. Remove -PpersonalBuild.')
+}
+
 android {
     buildFeatures { buildConfig true }
     namespace 'com.wither.nsmbw'
@@ -57,18 +62,27 @@ android {
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
-        versionCode 29
-        versionName '0.5.14-android'
+        versionCode 30
+        versionName '0.5.15-android'
         ndk {
             abiFilters 'arm64-v8a'
+        }
+    }
+
+    signingConfigs {
+        production {
+            def path = System.getenv('BRAWL_KEYSTORE')
+            if (path) storeFile file(path)
+            storePassword System.getenv('BRAWL_STORE_PASSWORD')
+            keyAlias System.getenv('BRAWL_KEY_ALIAS')
+            keyPassword System.getenv('BRAWL_KEY_PASSWORD')
         }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            // Personal builds: sign with the local debug key so the APK installs directly.
-            signingConfig signingConfigs.debug
+            signingConfig personal ? signingConfigs.debug : signingConfigs.production
         }
     }
 
@@ -108,5 +122,18 @@ android {
     androidResources {
         // The builder's kit and translator are zips already.
         noCompress 'zip'
+    }
+}
+
+// AGP can silently emit an unsigned APK when credentials are incomplete.
+if (!personal) {
+    def missing = ['BRAWL_KEYSTORE', 'BRAWL_STORE_PASSWORD', 'BRAWL_KEY_ALIAS', 'BRAWL_KEY_PASSWORD']
+            .findAll { !System.getenv(it) }
+    if (missing) {
+        tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+            doFirst {
+                throw new GradleException("Missing release signing settings: ${missing.join(', ')}. See tools/ondevice/README.md")
+            }
+        }
     }
 }

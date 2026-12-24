@@ -46,6 +46,6 @@ cp -r android-build/wii_bootstrap "$assets/"
 # No RSBE01 cheat list in the PAL build.
 cp "$project" "$native/RSBP01"
 cd "$src/android"
-gradle --offline --no-daemon --max-workers=2 assembleRelease -PpalNative="$native"
+gradle --offline --no-daemon --max-workers=2 assembleRelease -PpersonalBuild -PpalNative="$native"
 cp "$native/gradle-build/outputs/apk/release/app-release.apk" "$out/Brawl-PAL-local.apk"
 echo "Private game build: $out/Brawl-PAL-local.apk"

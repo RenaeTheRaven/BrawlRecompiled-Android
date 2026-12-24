@@ -17,6 +17,31 @@ The ports are checked byte for byte against the PC tools: `BrawlModules` writes 
 `main_translate.dol` (the translator itself checks the latter's SHA-256 from `recomp.yml`), `WiiDisc` extracts the
 same 5,319 files, and the translator on the phone writes the same 1,258 generated files as on the PC.
 
+## Release signing
+
+Use one dedicated signing key for all published builder updates. If no production
+key exists, generate it once outside the checkout, then securely back up the
+keystore and password separately. For example, with JDK 17:
+
+```sh
+umask 077
+keytool -genkeypair -keystore "$HOME/brawl-release.p12" -storetype PKCS12 \
+  -alias brawl -keyalg RSA -keysize 4096 -validity 12000
+```
+
+Before building, set `BRAWL_KEYSTORE` to the absolute path, `BRAWL_KEY_ALIAS`
+to the alias, and supply `BRAWL_STORE_PASSWORD` and `BRAWL_KEY_PASSWORD`
+through a secret manager (same password for the example above). Keep all
+secrets out of source control. The PC and test scripts use `-PpersonalBuild`
+for local debug signing. This option is incompatible with `-Pbuilder`.
+
+After a successful build, run `apksigner verify --print-certs path/to/builder.apk`
+and compare the SHA-256 certificate fingerprint with the release key's
+`keytool -list -v` output before publishing. Publish the fingerprint with
+the release. Warn users before changing keys. Android normally rejects
+in-place updates with a different signer. Users should export and verify
+their saves before uninstalling, which deletes private app data.
+
 ## Making the builder APK (maintainers, Linux PC)
 
 You need one finished PC build first (it is where the prebuilt runtime and the compile/link recipe come from): run

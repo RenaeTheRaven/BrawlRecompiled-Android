@@ -94,8 +94,15 @@ the build tools, so it can be shared.
 
 **Build and play**
 
-1. Install the APK and open it. If an APK from the PC builder is installed, uninstall it first (they are signed
-   with different keys); copy out `Android/data/local.brawlrecompiled` first to keep your saves.
+**Back up your saves before uninstalling.** Version 0.5.15 switches from the Android debug certificate to a dedicated release certificate. Android will reject an in-place update from 0.5.14 or earlier. Future official builds will use the new key.
+
+1. Close the game. Copy the entire Brawl Recompiled folder from the Android Files app to a computer or another location outside the app. With ADB you can use `adb pull /sdcard/Android/data/local.brawlrecompiled/files Brawl-backup`.
+2. Verify your backup opens and contains your saves, including `autosv0.bin` and `autosv1.bin` for each region you play. Keep your original disc image. If you cannot verify the backup, **do not uninstall**.
+3. Uninstall the old app, install the new builder and rebuild from your own disc. Select the matching region and use **Import Save…** with the backed-up NAND title's `data` folder (US 52534245, PAL 52534250). Keep the backup until you verify your progress.
+
+**Fresh installation**
+
+1. Install the APK and open it. If switching from a PC build, follow the backup steps above first.
 2. Tap **Import Disc Image (.wbfs / .iso)…** and pick your disc (for a split `.wbfs`, select both files), or
    **Import from Extracted Game Data Folder…** / **Import Game Data Zip…** for a Dolphin extract. The app reads the
    disc and checks the game.
