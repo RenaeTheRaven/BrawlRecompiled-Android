@@ -3,7 +3,8 @@ package com.wither.nsmbw;
 /** Initial Thor timings, then measured throughput for the current import or compile. */
 final class BuildEstimate {
     private int step, jobs;
-    private long started, first;
+    private long started, first, windowStart, windowDone;
+    private double msPerFile;
     private boolean building, relink;
 
     synchronized void reset(boolean building, int jobs, long now) {
@@ -19,12 +20,18 @@ final class BuildEstimate {
         this.step = step;
         started = now;
         first = -1;
+        msPerFile = 0;
     }
 
     synchronized void progress(long done, long now) {
         if (first < 0) {
-            first = done;
-            started = now;
+            first = windowDone = done;
+            started = windowStart = now;
+        } else if (step == 4 && done - windowDone >= 5 && now - windowStart >= 30000) {
+            double recent = (double) (now - windowStart) / (done - windowDone);
+            msPerFile = msPerFile == 0 ? recent : (msPerFile + recent) / 2;
+            windowStart = now;
+            windowDone = done;
         }
     }
 
@@ -41,7 +48,7 @@ final class BuildEstimate {
             long pending = Math.max(0, total - done);
             long measured = 0;
             if (total > 0 && first >= 0 && completed >= 5 && elapsed >= 5000) {
-                measured = elapsed * pending / completed;
+                measured = msPerFile > 0 ? Math.round(msPerFile * pending) : elapsed * pending / completed;
             } else if (step == 4) {
                 measured = total > 0 ? compile * pending / total : compile;
             } else if (!building) {

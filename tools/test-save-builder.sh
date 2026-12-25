@@ -59,6 +59,9 @@ class Check {
         e.begin(4, 60000);
         e.progress(400, 60000);
         require(e.remaining(120000, 420, 620).equals("About 11 min left"));
+        e.progress(420, 120000);
+        e.progress(430, 180000);
+        require(e.remaining(180000, 430, 620).equals("About 15 min left"));
         e.begin(5, 120000);
         require(e.remaining(121000, 0, 0).startsWith("Under"));
         e.reset(false, 3, 0);
@@ -70,3 +73,41 @@ class Check {
 JAVA
 javac -d "$tmp" "$src/SaveImport.java" "$src/BuildEstimate.java" "$tmp/Check.java"
 java -cp "$tmp" com.wither.nsmbw.Check "$tmp" "$@"
+
+cat > "$tmp/CheckLimit.java" <<'JAVA'
+package com.wither.nsmbw.build;
+class CheckLimit {
+    public static void main(String[] args) throws Exception {
+        assert CompileLimit.lowMemory(7686L << 20);
+        assert CompileLimit.lowMemory(8L << 30);
+        assert !CompileLimit.lowMemory((8L << 30) + 1);
+        CompileLimit c = new CompileLimit();
+        c.reset(1);
+        for (int i = 0; i < 10; i++) assert c.sample(6000, false, false) == 1;
+        c.reset(3);
+        assert c.sample(4000, false, false) == 3;
+        assert c.sample(1900, false, false) == 1;
+        c.acquire();
+        Thread waiter = new Thread(() -> {
+            try { c.acquire(); c.release(); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+        });
+        waiter.setDaemon(true);
+        waiter.start();
+        waiter.join(100);
+        assert waiter.isAlive();
+        assert c.sample(4000, false, false) == 1;
+        assert c.sample(4000, false, false) == 1;
+        assert c.sample(4000, false, false) == 2;
+        waiter.join(2000);
+        assert !waiter.isAlive();
+        c.release();
+        assert c.sample(4500, false, true) == 1;
+        c.reset(3);
+        assert c.sample(4500, true, false) == 1;
+        System.out.println("RAM threshold, thermal fallback and compiler recovery checks passed");
+    }
+}
+JAVA
+javac -d "$tmp" "$src/build/CompileLimit.java" "$tmp/CheckLimit.java"
+java -ea -cp "$tmp" com.wither.nsmbw.build.CheckLimit

@@ -84,8 +84,10 @@ the build tools, so it can be shared.
 
 **What you need**
 
-- An arm64 device with Android 11+ and Vulkan. The build uses one worker on devices reporting 8 GB of RAM or less
-  to reduce memory pressure; builds on those devices take longer. Close other apps before starting.
+- An arm64 device with Android 11+ and Vulkan. The builder checks total RAM automatically. At 8 GiB or less,
+  it uses one worker and stores intermediate translation data on disk. A first build can take several hours.
+  On larger devices, compilation drops to one worker if Android reports memory pressure, less than 2 GiB
+  available, or severe thermal throttling. It restores workers gradually when conditions improve.
 - About 12 GB free per region during the build (8 for the game files, 3 to 4 for the build). About 0.5 GB of the build is kept
   afterwards so that app updates take seconds (see below)
 - Your own **Super Smash Bros. Brawl**, US (RSBE01) or PAL (RSBP01), disc revision 1, as a `.wbfs` (split: the `.wbfs` and its `.wbf1`), a plain
@@ -94,7 +96,10 @@ the build tools, so it can be shared.
 
 **Build and play**
 
-**Back up your saves before uninstalling.** Version 0.5.15 switches from the Android debug certificate to a dedicated release certificate. Android will reject an in-place update from 0.5.14 or earlier. Future official builds will use the new key.
+**Updating from stable 0.5.15?** Install 0.5.16 over it. Keep your existing installation and saves.
+The experimental Test 1 and Test 2 apps use separate storage. Back up their saves before removing them.
+
+**Updating from 0.5.14 or earlier? Back up your saves before uninstalling.** Version 0.5.15 switched from the Android debug certificate to a dedicated release certificate. Android will reject an in-place update from 0.5.14 or earlier. Future official builds will use the new key.
 
 1. Close the game. Copy the entire Brawl Recompiled folder from the Android Files app to a computer or another location outside the app. With ADB you can use `adb pull /sdcard/Android/data/local.brawlrecompiled/files Brawl-backup`.
 2. Verify your backup opens and contains your saves, including `autosv0.bin` and `autosv1.bin` for each region you play. Keep your original disc image. If you cannot verify the backup, **do not uninstall**.
@@ -115,7 +120,7 @@ the build tools, so it can be shared.
 **Build time and display (0.5.12)**
 
 The launcher and build notification show estimated time remaining. Early estimates
-use approximate Thor timings and worker count. Compilation uses measured progress
+use approximate Thor timings and worker count. Compilation uses recent measured progress
 and excludes files already built. **Keep screen awake while building** is on by
 default while the launcher is visible. The build can continue in the background,
 but normal display timeout applies there. This does not change system sleep,

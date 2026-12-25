@@ -47,8 +47,8 @@ android {
         buildConfigField 'boolean', 'DUAL', (dualDir || regions) ? 'true' : 'false'
         if (regions && project.hasProperty('regionTest')) {
             applicationIdSuffix '.regions'
-            versionNameSuffix '-diagnostic-test.2'
-            manifestPlaceholders = [appLabel: 'Brawl Recompiled Diagnostic Test']
+            versionNameSuffix '-region-test'
+            manifestPlaceholders = [appLabel: 'Brawl Recompiled Region Test']
         } else if (dualDir) {
             applicationIdSuffix '.dual'
             versionNameSuffix '-dual-test'
@@ -63,7 +63,7 @@ android {
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
-        versionCode 32
+        versionCode 33
         versionName '0.5.16-android'
         ndk {
             abiFilters 'arm64-v8a'

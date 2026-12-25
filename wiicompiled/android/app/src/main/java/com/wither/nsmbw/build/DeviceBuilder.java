@@ -5,7 +5,9 @@ import com.wither.nsmbw.AppFiles;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.os.PowerManager;
 import android.os.StatFs;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -63,6 +65,9 @@ public final class DeviceBuilder {
     private final Context context;
     private final Listener listener;
     private final boolean lowMemory;
+    private final CompileLimit compileLimit = new CompileLimit();
+    private long stageStarted;
+    private int stage;
     private final File base, kit, translator, objects, log;
     private volatile boolean cancelled;
     private final List<Process> running = new ArrayList<>();
@@ -76,7 +81,7 @@ public final class DeviceBuilder {
         this.listener = listener;
         final ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         this.context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
-        lowMemory = memory.totalMem <= (8L << 30);
+        lowMemory = CompileLimit.lowMemory(memory.totalMem);
         base = new File(this.context.getFilesDir(), kitDir(context));
         kit = new File(base, "kit");
         translator = new File(base, "translator");
@@ -176,6 +181,9 @@ public final class DeviceBuilder {
     /** Builds from the extracted game at gameRoot (sys/, files/). Returns the installed library. */
     public File build(File gameRoot, int jobs) throws IOException, InterruptedException {
         if (lowMemory) jobs = 1;
+        compileLimit.reset(jobs);
+        stage = 0;
+        final long started = SystemClock.elapsedRealtime();
         mkdirs(base);
         try (PrintWriter w = new PrintWriter(new FileOutputStream(log, false))) {
             w.println("Brawl Recompiled on-device build, " + jobs + " jobs, " + new java.util.Date());
@@ -186,7 +194,10 @@ public final class DeviceBuilder {
         final java.util.concurrent.ScheduledExecutorService monitor = Executors.newSingleThreadScheduledExecutor();
         try {
             monitor.scheduleWithFixedDelay(this::sampleMemory, 0, 5, java.util.concurrent.TimeUnit.SECONDS);
-            return buildGame(gameRoot, jobs);
+            File result = buildGame(gameRoot, jobs);
+            logStageTime();
+            logLine("[timing] build total ms=" + (SystemClock.elapsedRealtime() - started));
+            return result;
         } finally {
             monitor.shutdownNow();
         }
@@ -196,8 +207,12 @@ public final class DeviceBuilder {
         try {
             ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
             context.getSystemService(ActivityManager.class).getMemoryInfo(info);
+            int thermal = context.getSystemService(PowerManager.class).getCurrentThermalStatus();
+            int limit = compileLimit.sample(info.availMem >> 20, info.lowMemory,
+                    thermal >= PowerManager.THERMAL_STATUS_SEVERE);
             logLine("[device] " + new java.util.Date() + " MiB total=" + (info.totalMem >> 20)
                     + " available=" + (info.availMem >> 20) + " threshold=" + (info.threshold >> 20)
+                    + " thermal=" + thermal + " compilerLimit=" + limit
                     + " low=" + info.lowMemory + " storageFree=" + (base.getUsableSpace() >> 20));
         } catch (RuntimeException ignored) {
             // Sampling must never interrupt a build.
@@ -375,6 +390,7 @@ public final class DeviceBuilder {
         }
         final int total = units.size();
         listener.progress(done.get(), total, done.get() + " of " + total + " files");
+        sampleMemory();
         final ExecutorService pool = Executors.newFixedThreadPool(jobs);
         try {
             final List<Future<?>> futures = new ArrayList<>();
@@ -390,7 +406,14 @@ public final class DeviceBuilder {
                     for (String a : strings(recipe.getJSONObject("compile"), u[0])) cmd.add(kitPaths(a));
                     cmd.addAll(Arrays.asList("-resource-dir", new File(kit, "ndk/lib/clang/18").getPath(),
                             "-c", u[1], "-o", tmp.getPath()));
-                    run(cmd, base, null, "clang " + new File(u[1]).getName());
+                    // Clang reports elapsed time and peak memory to the existing build log.
+                    cmd.add("-fproc-stat-report");
+                    compileLimit.acquire();
+                    try {
+                        run(cmd, base, null, "clang " + new File(u[1]).getName());
+                    } finally {
+                        compileLimit.release();
+                    }
                     if (!tmp.renameTo(obj)) throw new IOException("cannot write " + obj);
                     final int n = done.incrementAndGet();
                     listener.progress(n, total, n + " of " + total + " files");
@@ -461,8 +484,15 @@ public final class DeviceBuilder {
         }
     }
 
+    private void logStageTime() {
+        if (stage > 0) logLine("[timing] step=" + stage + " ms=" + (SystemClock.elapsedRealtime() - stageStarted));
+    }
+
     private void step(int i) throws InterruptedException {
         if (cancelled) throw new InterruptedException();
+        logStageTime();
+        stageStarted = SystemClock.elapsedRealtime();
+        stage = i + 1;
         logLine("== " + (i + 1) + "/" + STEPS.length + " " + STEPS[i]);
         listener.step(i, STEPS.length, STEPS[i]);
     }
