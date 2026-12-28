@@ -1624,6 +1624,14 @@ int RuntimeMain(int argc, char** argv) {
                       << std::endl;
         }
         GraphicsInfo::Set(auroraInfo.gpuName != nullptr ? auroraInfo.gpuName : "", auroraInfo.gpuCompatActive);
+#if defined(__ANDROID__)
+        if (std::getenv("BRAWL_MALI_DIAGNOSTIC")) {
+            const bool mali = GraphicsInfo::Name().find("Mali") != std::string::npos;
+            if (mali) setenv("NSMBW_LOG_FPS", "1", 1);
+            RT_LOGF(RT_TAG_RUNTIME, "[mali-perf] sampling %s, compatibility fetch %s\n",
+                    mali ? "enabled" : "disabled (non-Mali)", auroraInfo.gpuCompatActive ? "on" : "off");
+        }
+#endif
         // BRAWL_ASSUME_INTEGRATED_GPU=1 tests the integrated-GPU limits on a PC with a graphics card.
         GraphicsInfo::SetIntegrated(auroraInfo.gpuIntegrated || std::getenv("BRAWL_ASSUME_INTEGRATED_GPU") != nullptr);
         RT_LOG(RT_TAG_RUNTIME) << "graphics adapter: " << GraphicsInfo::Name() << ", compatibility fixes "

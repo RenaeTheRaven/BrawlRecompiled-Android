@@ -80,6 +80,7 @@ public final class GameActivity extends SDLActivity
             AppFiles.prepareRuntime(this);
             AppFiles.writeConfig(this, settings);
             // Read by runtime/src/platform/host_platform.cpp before anything else starts.
+            if (BuildConfig.MALI_DIAGNOSTIC) Os.setenv("BRAWL_MALI_DIAGNOSTIC", "1", true);
             Os.setenv("WIICOMPILED_RUNTIME_DIR", AppFiles.runtimeDir(this).getAbsolutePath(), true);
             Os.setenv("WIICOMPILED_DATA_DIR", AppFiles.dataDir(this).getAbsolutePath(), true);
             // The translated battle code lets fighters drift upward after jumps in Smash Universe.

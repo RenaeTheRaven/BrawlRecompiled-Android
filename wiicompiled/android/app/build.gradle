@@ -3,6 +3,14 @@ plugins {
 }
 
 // A PAL build needs the separately translated native library, never the US builder kit.
+def mali = project.findProperty('maliDiagnostic')
+if (mali) {
+    if (!project.hasProperty('builder') || project.hasProperty('regionBuilder') ||
+            !file("$mali/assets/builder/kit.zip").isFile()) {
+        throw new GradleException('Mali diagnostics require the staged US builder directory.')
+    }
+    layout.buildDirectory.set(file("$mali/build"))
+}
 def regions = project.findProperty("regionBuilder")
 if (regions != null) {
     regions = file(regions).absolutePath
@@ -48,7 +56,12 @@ android {
         applicationId 'local.brawlrecompiled'
         buildConfigField 'boolean', 'PAL', palDir ? 'true' : 'false'
         buildConfigField 'boolean', 'DUAL', (dualDir || regions) ? 'true' : 'false'
-        if (project.hasProperty('lanTest')) {
+        buildConfigField 'boolean', 'MALI_DIAGNOSTIC', mali ? 'true' : 'false'
+        if (mali) {
+            applicationIdSuffix '.mali'
+            versionNameSuffix '-mali-test.1'
+            manifestPlaceholders = [appLabel: 'Brawl Mali Diagnostics']
+        } else if (project.hasProperty('lanTest')) {
             applicationIdSuffix '.lan'
             versionNameSuffix '-lan-test.1'
             manifestPlaceholders = [appLabel: 'Brawl Recompiled LAN Test']
@@ -115,6 +128,7 @@ android {
             // the native build (wiicompiled/android-build); they are not checked in.
             jniLibs.srcDirs = [project.findProperty('lanTest') ?: (dualDir ? "$dualDir/jniLibs" : palDir ? "$palDir/jniLibs" : onDeviceBuilder ? '../native-builder/jniLibs' : '../native/jniLibs')]
             assets.srcDirs = [dualDir ? "$dualDir/assets" : palDir ? "$palDir/assets" : onDeviceBuilder ? '../native-builder/assets' : '../native/assets']
+            if (mali) assets.srcDirs = ["$mali/assets"]
             if (regions) assets.srcDir regions
         }
     }

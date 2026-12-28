@@ -1,4 +1,8 @@
 #include <vector>
+#if defined(__ANDROID__)
+#include <time.h>
+#include "mali_frame_stats.h"
+#endif
 #include "guest_code_patch.h"
 #include "hle/gecko.h"
 #include "save_states.h"
@@ -1059,10 +1063,24 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         s_lastEnd = now;
     }
     if (LogFpsEnabled() && presentedXfb) {
+#if defined(__ANDROID__)
+        static const bool diagnostic = std::getenv("BRAWL_MALI_DIAGNOSTIC") != nullptr;
+        static MaliFrameStats perf;
+        if (diagnostic) {
+            timespec cpu{};
+            if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu) == 0)
+                perf.sampleCpu(cpu.tv_sec * 1000000000ull + cpu.tv_nsec);
+            perf.samplePipelines(aurora_get_queued_pipeline_count(),
+                __atomic_load_n(&aurora_get_stats()->createdPipelines, __ATOMIC_RELAXED));
+        }
+#endif
         const Clock::time_point now = Clock::now();
         if (times.lastPresentEnd != Clock::time_point{}) {
             const double game = ms(presentStart - times.lastPresentEnd) + ms(endFrameStart - presentStart);
             const double frame = ms(now - times.lastPresentEnd);
+#if defined(__ANDROID__)
+            if (diagnostic) perf.record(frame, ms(endFrameStart - presentStart));
+#endif
             times.gameMs += game;
             times.endFrameMs += ms(paceStart - endFrameStart);
             times.paceMs += ms(now - paceStart);
@@ -1091,6 +1109,15 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
             const uint64_t instructions = PpcInterpreter::InstructionCount();
             RT_LOGF(RT_TAG_VI, "interpreter: %.2fM instructions per frame\n", (instructions - lastInstructions) / 1e6 / n);
             lastInstructions = instructions;
+#if defined(__ANDROID__)
+            if (diagnostic) {
+                RT_LOGF(RT_TAG_VI, "[mali-perf] frames=%d p50_ms=%.2f p95_ms=%.2f thread_cpu_ms=%.2f "
+                        "present_ms=%.2f queue_peak=%u queued_samples=%u pipelines_created=%u\n",
+                        times.frames, perf.percentile(50), perf.percentile(95), perf.cpuMs / n,
+                        perf.presentMs / n, perf.peak, perf.queued, perf.created);
+                perf.resetWindow();
+            }
+#endif
             SamplingProfilerReport();
             if (aurora_get_frame_interpolation_fps() != 0) {  // what the screen shows vs the 60 Hz game
                 AuroraPresentTiming present{};
