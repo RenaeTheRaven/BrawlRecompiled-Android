@@ -47,6 +47,9 @@ struct State {
     Screen screen = Screen::Main;
     int focus = 0;
     int players = 2;
+    int hostPlayers = 1;
+    int guestPlayers = 1;
+    uint64_t choosingRoom = 0;
     int who = 0;  // 0 anyone (listed online), 1 friends with the code, 2 this network only
     std::string name;
     std::string code;     // being typed: a room code, or an address
@@ -82,7 +85,8 @@ void SaveName() {
 
 void HostRoom() {
     g.message.clear();
-    NetplayLobby::Host(static_cast<uint8_t>(g.players), 0);
+    const bool lan = !ServerReady() || g.who == 2;
+    NetplayLobby::Host(static_cast<uint8_t>(g.players), 0, lan, lan ? g.hostPlayers : 1);
 }
 
 void JoinTyped(const std::string& text) {
@@ -184,23 +188,34 @@ void MainScreen(const Canvas& c, const Nav& nav) {
 void HostScreen(const Canvas& c, const Nav& nav) {
     Banner(c, "HOST A ROOM");
     int& f = g.focus;
-    if (nav.up) f = (f + 2) % 3;
-    if (nav.down) f = (f + 1) % 3;
-    int playerOption = g.players - 2;
-    if (Selector(c, 0, f, nav, 90, "Players", std::to_string(g.players) + " PLAYERS", playerOption, 3)) g.players = playerOption + 2;
-    const int whoCount = ServerReady() ? 3 : 1;
     if (!ServerReady()) g.who = 2;
+    const int rows = g.who == 2 ? 4 : 3;
+    if (nav.up) f = (f + rows - 1) % rows;
+    if (nav.down) f = (f + 1) % rows;
+    int playerOption = g.players - 2;
+    if (Selector(c, 0, f, nav, 90, "Room capacity", std::to_string(g.players) + " PLAYERS", playerOption, 3)) g.players = playerOption + 2;
+    const int whoCount = ServerReady() ? 3 : 1;
     const char* whoNames[3] = {"ANYONE", "FRIENDS WITH THE CODE", "THIS NETWORK ONLY"};
     int whoOption = ServerReady() ? g.who : 0;
     if (Selector(c, 1, f, nav, 34, "Who can join", whoNames[ServerReady() ? g.who : 2], whoOption, whoCount) && ServerReady()) {
         g.who = whoOption;
     }
-    const char* whoHint[3] = {"Listed on the online server: anyone looking for a room can join.",
-                              "Not listed: friends join with your room code.",
-                              "Players on your own network, or over Tailscale."};
-    Body(c, whoHint[ServerReady() ? g.who : 2], 0, -10, 16, kDim, 1, 600);
-    if (Button(c, 2, f, nav.confirm, -200, -90, 200, -40, "OPEN ROOM", kPlayer[0])) HostRoom();
-    Footer(c, "Everyone in the room plays on their own PC, with their own controller.");
+    const bool lan = g.who == 2;
+    if (lan) {
+        int option = g.hostPlayers - 1;
+        if (Selector(c, 2, f, nav, -22, "Players on this device", std::to_string(g.hostPlayers), option, 3))
+            g.hostPlayers = option + 1;
+        // Leave room for at least one guest.
+        if (f == 0) g.hostPlayers = std::min(g.hostPlayers, g.players - 1);
+        g.players = std::max(g.players, g.hostPlayers + 1);
+        Body(c, "Use local controller ports 1 through " + std::to_string(g.hostPlayers) + ". Guests choose their own count.",
+             0, -68, 16, kDim, 1, 700);
+    } else {
+        Body(c, g.who == 0 ? "Listed on the online server." : "Friends join with your room code.",
+             0, -18, 16, kDim, 1, 600);
+    }
+    if (Button(c, lan ? 3 : 2, f, nav.confirm, -200, -146, 200, -96, "OPEN ROOM", kPlayer[0])) HostRoom();
+    Footer(c, lan ? "Up to four players across devices." : "One player per device in online rooms.");
     if (nav.back) g.screen = Screen::Main, g.focus = 0;
 }
 
@@ -283,7 +298,41 @@ void NameScreen(const Canvas& c, const Nav& nav) {
     }
 }
 
+void SelectRoom(const NetplayLobby::Room& room) {
+    if (room.shared && room.maxPlayers > room.players + 1) {
+        g.choosingRoom = room.id;
+        g.guestPlayers = 1;
+        g.focus = 0;
+    } else {
+        NetplayLobby::Join(room.id);
+    }
+}
+
 void BrowseScreen(const Canvas& c, const Nav& nav, const NetplayLobby::Snapshot& lobby) {
+    if (g.choosingRoom) {
+        for (const auto& room : lobby.rooms) {
+            if (room.id != g.choosingRoom || room.full) continue;
+            const int available = std::clamp<int>(room.maxPlayers - room.players, 1, 3);
+            g.guestPlayers = std::min(g.guestPlayers, available);
+            Banner(c, "JOIN LAN ROOM");
+            Body(c, room.name, 0, 96, 20, kSnow, 1, 650);
+            if (nav.up || nav.down) g.focus = 1 - g.focus;
+            int option = g.guestPlayers - 1;
+            if (Selector(c, 0, g.focus, nav, 36, "Players on this device", std::to_string(g.guestPlayers), option, available))
+                g.guestPlayers = option + 1;
+            Body(c, "Connect controllers in port order before joining.", 0, -12, 17, kDim, 1, 680);
+            if (Button(c, 1, g.focus, nav.confirm, -200, -100, 200, -50, "JOIN ROOM", kPlayer[1])) {
+                g.choosingRoom = 0;
+                NetplayLobby::Join(room.id, g.guestPlayers);
+            }
+            if (nav.back) g.choosingRoom = 0, g.focus = 0;
+            Footer(c, "Left / right changes the player count.");
+            return;
+        }
+        g.choosingRoom = 0;
+        g.focus = 0;
+        return;
+    }
     Banner(c, "FIND ROOMS");
     const int count = static_cast<int>(lobby.rooms.size());
     int& f = g.focus;  // 0..count-1 rooms, count = "back"
@@ -308,7 +357,7 @@ void BrowseScreen(const Canvas& c, const Nav& nav, const NetplayLobby::Snapshot&
         const bool online = Netplay::ParseAddress(room.address, 1, address) && Netplay::Relay::IsRelayAddress(address);
         const uint32_t tint = online ? 0x24407AFFu : room.tailscale ? 0x3A2C66FFu : 0x24563CFFu;
         if (Button(c, i, f, nav.confirm, -420, y - 22, 420, y + 22, "", room.full ? 0x2A2E40FFu : tint, !room.full)) {
-            NetplayLobby::Join(room.id);
+            SelectRoom(room);
         }
         Text(c, *TitleFont(), room.name, -395, y, 22, kSnow, 0xFFE7B0FFu, 0, 420, true);
         Body(c, std::to_string(room.players) + " / " + std::to_string(room.maxPlayers) + " players", 140, y, 17, kSnow, 1);
@@ -324,7 +373,7 @@ void BrowseScreen(const Canvas& c, const Nav& nav, const NetplayLobby::Snapshot&
     Footer(c, "Pick a room and press A to join.");
 }
 
-void Slots(const Canvas& c, int count, const std::vector<std::string>& names, int you, const uint32_t* ping, float y) {
+void Slots(const Canvas& c, int count, const std::vector<std::string>& names, int you, int localPlayers, const uint32_t* ping, float y) {
     count = std::min(count, 4);
     for (int slot = 0; slot < 4; ++slot) {
         const float x0 = -400 + slot * 202, x1 = x0 + 190;
@@ -336,12 +385,12 @@ void Slots(const Canvas& c, int count, const std::vector<std::string>& names, in
         if (!open) continue;
         if (used) {
             Text(c, *TitleFont(), names[static_cast<size_t>(slot)], (x0 + x1) * 0.5f, y, 22, kSnow, 0xFFF0D0FFu, 1, 160, true);
-            if (slot == you) Body(c, "YOU", (x0 + x1) * 0.5f, y - 34, 15, kSnow, 1);
+            if (slot >= you && slot < you + localPlayers) Body(c, "YOU", (x0 + x1) * 0.5f, y - 34, 15, kSnow, 1);
             else if (ping != nullptr && ping[slot] != 0) Body(c, std::to_string(ping[slot]) + " ms", (x0 + x1) * 0.5f, y - 34, 15, kSnow, 1);
         } else {
             Body(c, "Waiting...", (x0 + x1) * 0.5f, y, 17, kDim, 1);
         }
-        if (slot == you) c.list->AddRect(c.P(x0 - 6, y + 64), c.P(x1 + 6, y - 64), Col(0xFFFFFFFFu, 0.8f), 6.0f, 0, 3.0f);
+        if (slot >= you && slot < you + localPlayers) c.list->AddRect(c.P(x0 - 6, y + 64), c.P(x1 + 6, y - 64), Col(0xFFFFFFFFu, 0.8f), 6.0f, 0, 3.0f);
     }
 }
 
@@ -357,12 +406,12 @@ void RoomScreen(const Canvas& c, const Nav& nav, const NetplayLobby::Snapshot& l
         Text(c, *TitleFont(), Netplay::Relay::Code(), -130, 100, 34, 0xFFF3B0FFu, kOrange, 0, 0, true);
         Body(c, g.who == 0 ? "Listed online: anyone can join" : "Friends join with this code", 120, 100, 15, kDim, 0, 300);
     }
-    Slots(c, std::max<int>(lobby.maxPlayers, static_cast<int>(lobby.members.size())), names, lobby.localSlot, nullptr, 10);
+    Slots(c, std::max<int>(lobby.maxPlayers, static_cast<int>(lobby.members.size())), names, lobby.localSlot, lobby.localPlayers, nullptr, 10);
     int& f = g.focus;
     if (hosting) {
         if (nav.left || nav.up) f = 0;
         if (nav.right || nav.down) f = 1;
-        const bool ready = lobby.members.size() >= 2;
+        const bool ready = lobby.members.size() > lobby.localPlayers;
         if (Button(c, 0, f, nav.confirm, -330, -118, 30, -70, "START MATCH", kPlayer[0], ready)) NetplayLobby::Start();
         if (Button(c, 1, f, nav.confirm, 80, -118, 330, -70, "CLOSE ROOM", 0x5A6078FFu, true, 22.0f) || nav.back) {
             NetplayLobby::Stop();
@@ -379,7 +428,7 @@ void RoomScreen(const Canvas& c, const Nav& nav, const NetplayLobby::Snapshot& l
             g.focus = 0;
         }
     }
-    Footer(c, "Each player uses the controller in their own port 1.");
+    Footer(c, "Local controllers fill your highlighted slots in port order.");
 }
 
 void BusyScreen(const Canvas& c, const std::string& title, const std::string& line, const Nav& nav, bool cancel) {
@@ -396,8 +445,12 @@ void BusyScreen(const Canvas& c, const std::string& title, const std::string& li
 void SessionScreen(const Canvas& c, const Nav& nav) {
     const NetplaySession::Status status = NetplaySession::GetStatus();
     Banner(c, "ONLINE MATCH");
-    Slots(c, status.playerCount, NetplayStart::SessionNames(), status.localSlot, status.pingMs, 60);
+    Slots(c, status.playerCount, NetplayStart::SessionNames(), status.localSlot, status.localPlayers, status.pingMs, 60);
     std::string line = "You are player " + std::to_string(status.localSlot + 1) + ".";
+    if (status.localPlayers > 1) {
+        line = "This device: P" + std::to_string(status.localSlot + 1) + " to P" +
+               std::to_string(status.localSlot + status.localPlayers);
+    }
     uint32_t color = kSnow;
     if (status.lostSlot >= 0) {
         line = "Player " + std::to_string(status.lostSlot + 1) + " stopped answering.";
@@ -438,6 +491,7 @@ void DrawPanel() {
         if (lobby.phase != g.lastPhase) {
             g.focus = 0;
             g.lastPhase = lobby.phase;
+            g.choosingRoom = 0;
         }
         if (NetplaySession::Active()) {
             SessionScreen(c, nav);
@@ -504,7 +558,7 @@ void Draw() {
             Netplay::Address address;
             if (Netplay::ParseAddress(room.address, 1, address) && address.ip == g.pendingHost.ip) {
                 g.pendingHost = {};
-                NetplayLobby::Join(room.id);
+                SelectRoom(room);
                 break;
             }
         }

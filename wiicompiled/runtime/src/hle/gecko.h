@@ -14,6 +14,7 @@ void Install();
 // Which build this game runs, for network play to check that everyone runs the same one: "vanilla" without codes,
 // otherwise the codes' SD folder and a hash of the code list.
 std::string BuildIdentity();
+std::string ActiveSdFolder();
 // A problem with how the mods are laid out on the SD card, for the player (empty when there is none).
 const std::string& SetupProblem();
 // Cheats (UserData/Cheats/RSBE01.ini, Dolphin's format), after the mods' codes in the same list.
@@ -26,6 +27,9 @@ struct Cheat {
 std::vector<Cheat>& Cheats();
 // A mod's code list (RSBE01.GCT) is installed, not just cheats.
 bool ModCodesInstalled();
+#if defined(__linux__) && !defined(__ANDROID__)
+bool NeedsUniverseCompatibility();
+#endif
 // False in online play, or with neither mod codes nor a cheat file at start (the handler is not hooked then).
 bool CheatsAvailable();
 // Switches one on or off now and saves the file; false if the list is full (the reason in CheatProblem).

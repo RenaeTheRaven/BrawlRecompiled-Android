@@ -1,5 +1,7 @@
 #pragma once
 
+#include "netplay_ports.h"
+
 #include <cstdint>
 #include <string>
 
@@ -17,6 +19,7 @@
 namespace NetplaySession {
 
 struct Config {
+    Netplay::Ports ports;
     uint64_t sessionId = 0;
     uint8_t localSlot = 0;     // player number - 1; slot 0 hosts
     uint8_t playerCount = 2;   // slots 0 .. playerCount-1 play; the other channels stay unplugged
@@ -37,8 +40,12 @@ bool LoadConfigFromEnvironment(Config& out);
 // before the guest starts.
 bool Start(const Config& config);
 bool Active();
+bool LanActive();
+// Map a game slot to this device for controller feedback, or -1 for a remote slot.
+int LocalPort(int slot);
 
 struct Status {
+    uint8_t localPlayers = 1;
     bool active = false;
     uint8_t localSlot = 0;
     uint8_t playerCount = 0;

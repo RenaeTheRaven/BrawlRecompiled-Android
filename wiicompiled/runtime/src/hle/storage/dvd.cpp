@@ -86,8 +86,9 @@ struct DVDFileEntry {
 };
 
 struct FstFileEntry {
-    uint32_t start;
-    uint32_t end;
+    // Dual-layer discs can exceed 4 GiB. Only word offsets fit in 32 bits.
+    uint64_t start;
+    uint64_t end;
     uint32_t size;
     std::string dvdPath;
     fs::path hostPath;
@@ -470,16 +471,9 @@ static void LoadFstIndex() {
         }
         relPath += name;
 
-        const uint64_t startBytes64 = static_cast<uint64_t>(fileOffset) * 4ull;
-        if (startBytes64 > 0xFFFFFFFFu) {
-            continue;
-        }
-        const uint32_t startBytes = static_cast<uint32_t>(startBytes64);
-        const uint32_t endBytes = startBytes + fileSize;
-
         FstFileEntry entry;
-        entry.start = startBytes;
-        entry.end = endBytes;
+        entry.start = static_cast<uint64_t>(fileOffset) * 4u;
+        entry.end = entry.start + fileSize;
         entry.size = fileSize;
         entry.dvdPath = "/" + relPath;
         const fs::path baseHostPath = GetDvdRoot() / "files" / fs::path(relPath);
@@ -775,7 +769,7 @@ static void BuildAndPublishRuntimeFst() {
             mapped->second >= static_cast<int32_t>(g_fileEntries.size())) {
             continue;
         }
-        g_fileEntries[mapped->second].discOffsetWords = fstFile.start / 4u;
+        g_fileEntries[mapped->second].discOffsetWords = static_cast<uint32_t>(fstFile.start / 4u);
     }
 
     // Give runtime-added files unique synthetic disc ranges so reads can find them.

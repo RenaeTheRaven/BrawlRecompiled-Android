@@ -96,7 +96,7 @@ the build tools, so it can be shared.
 
 **Build and play**
 
-**Updating from stable 0.5.15?** Install 0.5.16 over it. Keep your existing installation and saves.
+**Updating from stable 0.5.15 or 0.5.16?** Install 0.5.17 over it. Keep your existing installation and saves.
 The experimental Test 1 and Test 2 apps use separate storage. Back up their saves before removing them.
 
 **Updating from 0.5.14 or earlier? Back up your saves before uninstalling.** Version 0.5.15 switched from the Android debug certificate to a dedicated release certificate. Android will reject an in-place update from 0.5.14 or earlier. Future official builds will use the new key.
@@ -275,6 +275,26 @@ Press **F9** in the game (or Options > Online):
 - **Find rooms** shows public rooms, rooms on your network and rooms over [Tailscale](https://tailscale.com).
 - **Join with a code** takes a friend's room code (or an IP address).
 - Starting a room hands everyone the host's save and restarts every game into the match together.
+
+### Multiple local players on LAN
+
+Use matching builds with shared LAN support (Android 0.5.17) and the same game region and mods on every device. Connect controllers in player
+order. Choose **Host a room**, set the total capacity to 2–4, choose **This network only**, then set
+**Players on this device**. Leave at least one seat for another device. Guests can use **Find rooms** or
+enter the host IP and choose how many seats to take when more than one is free.
+
+For two players on Thor and two on Linux, host a four-player room with two local players and join with two.
+The host controls P1 and P2. The guest's first and second controllers control P3 and P4. Public and
+room-code games still use one player per device.
+
+For SD folder mods, LAN sessions build a temporary virtual card from the active folder. Use the same
+version and files on all devices. Writes to this temporary card stay separate from your installed mod.
+The host keeps the game save. If room discovery cannot cross your router, save the host IP in the
+Android launcher’s network devices list, then open **Find rooms**.
+
+Run `tools/test-lan-ports.sh` after building the Linux engine to check the lobby and UDP input relay.
+
+### Internet connections
 
 Over the internet the games connect directly to each other, with no port forwarding: a free matchmaking server only
 introduces them (see `server/`). A few home and mobile connections can't be reached that way; if a code never

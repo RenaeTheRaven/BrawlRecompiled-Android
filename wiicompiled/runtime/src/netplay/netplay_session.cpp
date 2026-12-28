@@ -280,6 +280,12 @@ struct Session {
     Clock::time_point start = Clock::now();
 
     bool IsHost() const { return config.localSlot == 0; }
+    int Owner(int slot) const { return config.ports.Owner(slot); }
+    bool Local(int slot) const { return Owner(slot) == config.localSlot; }
+    bool Carries(int slot, int recipient) const {
+        return IsHost() ? Owner(slot) != recipient : Local(slot);
+    }
+    uint8_t Version() const { return config.ports.starts ? 3 : kVersion; }
     uint32_t NowMs() const {
         return static_cast<uint32_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
@@ -292,10 +298,10 @@ StallHandler g_stallHandler = nullptr;
 
 void WriteHeader(Writer& w, const Session& s, PacketType type) {
     w.U32(kMagic);
-    w.U8(kVersion);
+    w.U8(s.Version());
     w.U8(type);
     w.U8(s.config.localSlot);
-    w.U8(0);
+    w.U8(s.config.ports.starts);
     w.U64(s.config.sessionId);
 }
 
@@ -310,22 +316,12 @@ void SendInputLocked(Session& s, int remoteSlot) {
     for (int slot = 0; slot < kMaxSlots; ++slot) {
         w.U32(s.slots[slot].contiguous);
     }
-    // Which slots this packet carries: a client sends its own; the host relays everyone's but the
-    // receiver's own.
-    std::vector<int> carried;
-    if (s.IsHost()) {
-        for (int slot = 0; slot < s.config.playerCount; ++slot) {
-            if (slot != remoteSlot) {
-                carried.push_back(slot);
-            }
-        }
-    } else {
-        carried.push_back(s.config.localSlot);
-    }
+    // One endpoint per device, one independently acknowledged history per controller.
     const size_t countPos = w.size;
     w.U8(0);
     uint8_t blocks = 0;
-    for (int slot : carried) {
+    for (int slot = 0; slot < s.config.playerCount; ++slot) {
+        if (!s.Carries(slot, remoteSlot)) continue;
         const SlotState& state = s.slots[slot];
         if (state.contiguous == kNone) {
             continue;
@@ -337,7 +333,10 @@ void SendInputLocked(Session& s, int remoteSlot) {
         if (first > state.contiguous) {
             continue;
         }
-        const uint32_t last = std::min(state.contiguous, first + kMaxFramesPerBlock - 1);
+        // Three changing Classic Controller records per frame can otherwise
+        // overflow a datagram after packet loss and block all retransmission.
+        const uint32_t batch = s.config.ports.starts ? 9 : kMaxFramesPerBlock;
+        const uint32_t last = std::min(state.contiguous, first + batch - 1);
         const size_t blockStart = w.size;
         w.U8(static_cast<uint8_t>(slot));
         w.U32(first);
@@ -375,7 +374,7 @@ void SendInputLocked(Session& s, int remoteSlot) {
 void SendAllLocked(Session& s) {
     if (s.IsHost()) {
         for (int slot = 1; slot < s.config.playerCount; ++slot) {
-            SendInputLocked(s, slot);
+            if (s.Owner(slot) == slot) SendInputLocked(s, slot);
         }
     } else {
         SendInputLocked(s, 0);
@@ -395,15 +394,15 @@ void NoteHash(Session& s, uint32_t frame, uint64_t hash, int fromSlot) {
 
 void HandlePacket(Session& s, const Netplay::Address& from, const uint8_t* data, size_t size) {
     Reader r{data, size};
-    if (r.U32() != kMagic || r.U8() != kVersion) {
+    if (r.U32() != kMagic || r.U8() != s.Version()) {
         return;
     }
     const uint8_t type = r.U8();
     const uint8_t fromSlot = r.U8();
-    r.U8();
+    if (r.U8() != s.config.ports.starts) return;
     const uint64_t sessionId = r.U64();
     if (r.bad || sessionId != s.config.sessionId || fromSlot >= s.config.playerCount ||
-        fromSlot == s.config.localSlot) {
+        s.Owner(fromSlot) != fromSlot || s.Local(fromSlot)) {
         return;
     }
     // A host hears every client; a client listens to the host alone.
@@ -442,8 +441,8 @@ void HandlePacket(Session& s, const Netplay::Address& from, const uint8_t* data,
         const uint32_t first = r.U32();
         const uint8_t count = r.U8();
         // A client may only speak for itself; the host speaks for everyone but the receiver.
-        const bool allowed = slot < s.config.playerCount && slot != s.config.localSlot &&
-                             (s.IsHost() ? slot == fromSlot : true);
+        const bool allowed = slot < s.config.playerCount && !s.Local(slot) &&
+                             (!s.IsHost() || s.Owner(slot) == fromSlot);
         InputRecord previous{};
         bool havePrevious = false;
         for (uint8_t i = 0; i < count; ++i) {
@@ -515,14 +514,14 @@ void NetworkThread(Session* s) {
             lastResend = now;
             for (int slot = 0; slot < s->config.playerCount; ++slot) {
                 RemoteState& remote = s->remotes[slot];
-                if (slot == s->config.localSlot || !remote.heard || (!s->IsHost() && slot != 0)) {
+                if (s->Local(slot) || s->Owner(slot) != slot || !remote.heard || (!s->IsHost() && slot != 0)) {
                     continue;
                 }
                 // What this remote should have: a client's own input, or (from the host) everyone's
                 // but its own.
                 bool unacked = false;
                 for (int other = 0; other < s->config.playerCount; ++other) {
-                    const bool carried = s->IsHost() ? other != slot : other == s->config.localSlot;
+                    const bool carried = s->Carries(other, slot);
                     const uint32_t have = s->slots[other].contiguous;
                     if (carried && have != kNone && have >= s->config.inputDelay && remote.acked[other] != have) {
                         unacked = true;
@@ -536,6 +535,26 @@ void NetworkThread(Session* s) {
     }
 }
 
+// ARM and x86 can give invalid operations opposite default NaN signs.
+// REX leaves these in three-component vectors. Normalize only complete
+// triples for the LAN comparison, preserving payloads, isolated words and
+// all finite values. Never write to guest memory.
+void HashLanVectors(XXH3_state_t* state, const uint8_t* bytes, size_t length) {
+    constexpr uint8_t canonical[] = {0x7f, 0xc0, 0, 0, 0x7f, 0xc0, 0, 0, 0x7f, 0xc0, 0, 0};
+    const auto defaultNan = [](const uint8_t* p) {
+        return (p[0] & 0x7f) == 0x7f && p[1] == 0xc0 && !p[2] && !p[3];
+    };
+    size_t start = 0;
+    for (size_t i = 0; i + sizeof(canonical) <= length; i += 4) {
+        if (!defaultNan(bytes + i) || !defaultNan(bytes + i + 4) || !defaultNan(bytes + i + 8)) continue;
+        XXH3_64bits_update(state, bytes + start, i - start);
+        XXH3_64bits_update(state, canonical, sizeof(canonical));
+        start = i + sizeof(canonical);
+        i = start - 4;
+    }
+    XXH3_64bits_update(state, bytes + start, length - start);
+}
+
 // XXH3 of slice `frame % kHashSlices` of MEM1 + the 64 MiB of MEM2 the game uses.
 uint64_t HashSlice(uint32_t frame) {
     constexpr uint64_t kMem1 = 24ull << 20;
@@ -547,8 +566,10 @@ uint64_t HashSlice(uint32_t frame) {
     XXH3_64bits_reset(state);
     const auto add = [&](uint32_t base, uint64_t from, uint64_t to) {
         if (from < to && Memory::Contains(base + static_cast<uint32_t>(from), static_cast<size_t>(to - from))) {
-            XXH3_64bits_update(state, Memory::GetPointer(base + static_cast<uint32_t>(from), static_cast<size_t>(to - from)),
-                               static_cast<size_t>(to - from));
+            const size_t length = static_cast<size_t>(to - from);
+            const auto* bytes = reinterpret_cast<const uint8_t*>(Memory::GetPointer(base + static_cast<uint32_t>(from), length));
+            if (base == 0x80000000u && LanActive()) HashLanVectors(state, bytes, length);
+            else XXH3_64bits_update(state, bytes, length);
         }
     };
     // Brawl's 0x804951C0..0x80495380 (0x1C0 bytes of .bss, audio-level-like values) rounds differently on Windows
@@ -637,32 +658,30 @@ void FrameSource(uint32_t retrace, FrameInput::Frame& frame) {
     AxDspHle::JoinMixWorker();
     const uint64_t hash = HashSlice(retrace);
 
-    // This device's player: its controller in port 1 (or its first Wii Remote), as that player's port.
     const FrameInput::Frame local = FrameInput::SampleLocal();
-    InputRecord mine;
-    if (local[0].pad.connected) {
-        mine = Neutral();
-        mine.pad = local[0].pad;
-    } else {
-        mine.connected = local[0].connected;
-        mine.kind = KindCode(local[0].kind);
-        mine.sample = local[0].sample;
-        mine.sample.hold &= ~static_cast<uint32_t>(kWpadHome);  // the HOME Menu would pause one device only
-    }
-    if (!mine.connected) {
-        mine = Neutral();  // a player always has a controller in the session
-    }
 
     std::unique_lock<std::mutex> lock(s.mutex);
     s.frame = retrace;
     s.hashes[retrace % kRing] = hash;
     s.hashFrames[retrace % kRing] = retrace;
     s.latestHashFrame = retrace;
-    SlotState& own = s.slots[s.config.localSlot];
-    if (own.contiguous == kNone) {
-        own.contiguous = s.config.inputDelay - 1;  // frames below the delay are implicit
+    for (int slot = s.config.localSlot; slot < s.config.playerCount && s.Local(slot); ++slot) {
+        const auto& port = local[slot - s.config.localSlot];
+        InputRecord mine;
+        if (port.pad.connected) {
+            mine = Neutral();
+            mine.pad = port.pad;
+        } else {
+            mine.connected = port.connected;
+            mine.kind = KindCode(port.kind);
+            mine.sample = port.sample;
+            mine.sample.hold &= ~static_cast<uint32_t>(kWpadHome);  // the HOME Menu would pause one device only
+        }
+        if (!mine.connected) {
+            mine = Neutral();  // a player always has a controller in the session
+        }
+        s.slots[slot].Put(retrace + s.config.inputDelay, mine);
     }
-    own.Put(retrace + s.config.inputDelay, mine);
     SendAllLocked(s);
 
     // Wait for every slot's input for this frame.
@@ -687,7 +706,7 @@ void FrameSource(uint32_t retrace, FrameInput::Frame& frame) {
         const auto waitedFor = Clock::now() - s.waitStart;
         // A device silent this long is gone (closed, crashed, out of range). Clients hear everyone
         // through the host, so for them it is the host that went quiet.
-        const int path = s.IsHost() ? missing : 0;
+        const int path = s.IsHost() ? s.Owner(missing) : 0;
         if (s.lostSlot < 0 && waitedFor > std::chrono::seconds(12) &&
             Clock::now() - s.remotes[path].lastHeard > std::chrono::seconds(12)) {
             s.lostSlot = missing;
@@ -804,6 +823,7 @@ bool Start(const Config& config) {
     if (g_session != nullptr) {
         return true;
     }
+    if (!config.ports.Valid(config.playerCount, config.localSlot)) return false;
     auto* s = new Session();
     s->config = config;
     if (!s->IsHost() && !Netplay::ResolveAddress(config.host, Netplay::kDefaultPort, s->hostAddress)) {
@@ -846,6 +866,16 @@ bool Active() {
     return g_active.load(std::memory_order_acquire);
 }
 
+bool LanActive() {
+    return Active() && g_session->config.ports.starts != 0;
+}
+
+int LocalPort(int slot) {
+    if (!Active()) return slot;
+    const Session& s = *g_session;
+    return slot >= 0 && slot < s.config.playerCount && s.Local(slot) ? slot - s.config.localSlot : -1;
+}
+
 void SetStallHandler(StallHandler handler) {
     g_stallHandler = handler;
 }
@@ -859,6 +889,7 @@ Status GetStatus() {
     std::lock_guard<std::mutex> lock(s.mutex);
     status.active = true;
     status.localSlot = s.config.localSlot;
+    status.localPlayers = s.config.ports.Count(s.config.localSlot, s.config.playerCount);
     status.playerCount = s.config.playerCount;
     status.frame = s.frame;
     status.waitingForSlot = s.waitingFor;
@@ -869,7 +900,7 @@ Status GetStatus() {
     status.desyncFrame = s.desyncFrame;
     status.lostSlot = s.lostSlot;
     for (int slot = 0; slot < kMaxSlots; ++slot) {
-        status.pingMs[slot] = s.remotes[slot].rttMs;
+        status.pingMs[slot] = s.remotes[s.Owner(slot)].rttMs;
     }
     return status;
 }

@@ -31,6 +31,9 @@ if (palDir && (project.hasProperty("builder") || !file("$palDir/jniLibs/arm64-v8
     throw new GradleException("PAL requires a staged European PC build")
 }
 
+if (project.hasProperty('lanTest') && (project.hasProperty('builder') || dualDir || palDir)) {
+    throw new GradleException('The private LAN test requires a standalone native library directory.')
+}
 def personal = project.hasProperty('personalBuild')
 if (personal && project.hasProperty('builder')) {
     throw new GradleException('The shareable builder requires release signing. Remove -PpersonalBuild.')
@@ -45,7 +48,11 @@ android {
         applicationId 'local.brawlrecompiled'
         buildConfigField 'boolean', 'PAL', palDir ? 'true' : 'false'
         buildConfigField 'boolean', 'DUAL', (dualDir || regions) ? 'true' : 'false'
-        if (regions && project.hasProperty('regionTest')) {
+        if (project.hasProperty('lanTest')) {
+            applicationIdSuffix '.lan'
+            versionNameSuffix '-lan-test.1'
+            manifestPlaceholders = [appLabel: 'Brawl Recompiled LAN Test']
+        } else if (regions && project.hasProperty('regionTest')) {
             applicationIdSuffix '.regions'
             versionNameSuffix '-region-test'
             manifestPlaceholders = [appLabel: 'Brawl Recompiled Region Test']
@@ -63,8 +70,8 @@ android {
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
-        versionCode 33
-        versionName '0.5.16-android'
+        versionCode 34
+        versionName '0.5.17-android'
         ndk {
             abiFilters 'arm64-v8a'
         }
@@ -106,7 +113,7 @@ android {
         main {
             // libmain.so and the runtime's data files are staged by tools/stage-android.ps1 from
             // the native build (wiicompiled/android-build); they are not checked in.
-            jniLibs.srcDirs = [dualDir ? "$dualDir/jniLibs" : palDir ? "$palDir/jniLibs" : onDeviceBuilder ? '../native-builder/jniLibs' : '../native/jniLibs']
+            jniLibs.srcDirs = [project.findProperty('lanTest') ?: (dualDir ? "$dualDir/jniLibs" : palDir ? "$palDir/jniLibs" : onDeviceBuilder ? '../native-builder/jniLibs' : '../native/jniLibs')]
             assets.srcDirs = [dualDir ? "$dualDir/assets" : palDir ? "$palDir/assets" : onDeviceBuilder ? '../native-builder/assets' : '../native/assets']
             if (regions) assets.srcDir regions
         }

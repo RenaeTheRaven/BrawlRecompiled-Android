@@ -23,8 +23,16 @@ pick_folder() {
 }
 # A Brawl DATA folder (Dolphin's Extract Entire Disc), or the folder that holds one.
 data_root() {
-    [[ -f $1/sys/main.dol && -d $1/files ]] && { echo "$1"; return; }
-    [[ -f $1/DATA/sys/main.dol && -d $1/DATA/files ]] && { echo "$1/DATA"; return; }
+    local candidate
+    for candidate in "$1" "$1/DATA"; do
+        [[ -f $candidate/sys/main.dol && -d $candidate/files ]] || continue
+        # A nearby PAL installation must not be selected by the US engine.
+        if [[ -f $candidate/sys/boot.bin ]]; then
+            [[ $(head -c 6 "$candidate/sys/boot.bin") == RSBE01 ]] || continue
+        fi
+        printf '%s\n' "$candidate"
+        return 0
+    done
     return 1
 }
 configured_root() {
@@ -37,7 +45,8 @@ set_root() {
         printf '[paths]\n%s\n' "$line" >"$config"
     elif grep -q '^\[paths\]' "$config"; then
         sed -i -E "/^[[:space:]]*dvd_root[[:space:]]*=/d" "$config"
-        sed -i "s|^\[paths\]\$|[paths]\n$line|" "$config"
+        # Read the path literally, including characters special to sed (e.g. &).
+        printf '%s\n' "$line" | sed -i '/^\[paths\]$/r /dev/stdin' "$config"
     else
         printf '\n[paths]\n%s\n' "$line" >>"$config"
     fi
@@ -48,7 +57,13 @@ if [[ -z $root ]] || ! data_root "$root" >/dev/null; then
     # BRAWL_DVD_ROOT, or a DATA folder copied beside the saves (handy in Steam Deck's Game Mode, which can't
     # show the folder picker), or ask.
     root=""
-    for c in "${BRAWL_DVD_ROOT:-}" "$home_dir/DATA" "$home_dir"; do
+    # An existing portable Linux install can share its disc without copying it.
+    candidates=("${BRAWL_DVD_ROOT:-}" "$home_dir/DATA" "$home_dir")
+    if [[ -n ${APPIMAGE:-} ]]; then
+        beside=$(dirname "$APPIMAGE")
+        candidates+=("$beside/Disc" "$beside/DATA")
+    fi
+    for c in "${candidates[@]}"; do
         [[ -n $c ]] && root=$(data_root "$c") && break
     done
     if [[ -z $root ]]; then
@@ -56,7 +71,7 @@ if [[ -z $root ]] || ! data_root "$root" >/dev/null; then
 
 In Steam Deck's Game Mode, copy that DATA folder to $home_dir/DATA instead."
         chosen=$(pick_folder "Super Smash Bros. Brawl DATA folder") || exit 1
-        root=$(data_root "$chosen") || { say "That folder has no sys/main.dol and files/: it isn't an extracted Brawl disc."; exit 1; }
+        root=$(data_root "$chosen") || { say "Choose an extracted USA (RSBE01) folder with sys/main.dol and files/."; exit 1; }
     fi
     [[ $root == *"'"* ]] && { say "The game folder's path can't contain a ' character: $root"; exit 1; }
     set_root "$root"

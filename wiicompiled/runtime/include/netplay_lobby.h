@@ -1,5 +1,7 @@
 #pragma once
 
+#include "netplay_ports.h"
+
 #include <cstdint>
 #include <map>
 #include <string>
@@ -41,6 +43,7 @@ struct Room {
     std::string address;  // ip:port
     bool tailscale = false;
     bool full = false;
+    bool shared = false;
 };
 
 struct Snapshot {
@@ -49,15 +52,16 @@ struct Snapshot {
     std::string roomName;
     uint8_t maxPlayers = 0;
     uint8_t localSlot = 0;
+    uint8_t localPlayers = 1;
     std::vector<Member> members;  // slot order
     std::vector<Room> rooms;      // while browsing, newest first
 };
 Snapshot Get();
 
 // Opens a room for `maxPlayers` (2-4). `saveFile` is the save slot (0-2) the host picked.
-void Host(uint8_t maxPlayers, int saveFile);
+void Host(uint8_t maxPlayers, int saveFile, bool networkOnly = false, uint8_t localPlayers = 1);
 void Browse();
-void Join(uint64_t roomId);
+void Join(uint64_t roomId, uint8_t localPlayers = 1);
 // Host: start the session with everyone in the room.
 void Start();
 // Leave the room, close it, or stop looking.
@@ -65,6 +69,7 @@ void Stop();
 
 // What a restart into the session needs; filled once the phase reaches Restarting.
 struct Plan {
+    Netplay::Ports ports;
     uint64_t sessionId = 0;
     uint8_t localSlot = 0;
     uint8_t players = 0;

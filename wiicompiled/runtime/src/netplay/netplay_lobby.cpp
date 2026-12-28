@@ -37,6 +37,9 @@ using namespace std::chrono_literals;
 
 constexpr uint32_t kMagic = 0x4C50574Eu;  // "NWPL"
 constexpr uint8_t kVersion = 2;  // 2: Brawl (joins carry the build)
+// Direct network rooms negotiate this extension. Public and code rooms
+// keep the original join, save handoff and input formats.
+constexpr uint8_t kSharedPorts = 1;
 constexpr size_t kChunk = 1024;
 // ~8 MiB of (packed) save data at most: a well-played save (Subspace progress, stickers) packs to near its raw ~2 MB
 // and the Vault's photos and replays in collect.vff add more. The chunk bitmap goes as a U8 count of 32-bit words.
@@ -118,6 +121,7 @@ struct Reader {
 };
 
 struct HostMember {
+    uint8_t players = 1;
     uint8_t slot = 0;
     std::string name;
     Netplay::Address address;
@@ -147,6 +151,8 @@ struct State {
     std::thread thread;
     std::atomic<bool> stop{false};
 
+    bool networkOnly = false;
+    uint8_t localPlayers = 1;
     // Hosting
     uint64_t roomId = 0;
     uint8_t maxPlayers = 0;
@@ -479,16 +485,34 @@ bool FillPlanFiles(Plan& plan, const std::vector<uint8_t>& packed, const std::ve
     return true;
 }
 
-std::vector<Member> HostMembersLocked(const State& s) {
-    std::vector<Member> list{{0, Netplay::DeviceName()}};
-    for (const auto& m : s.members) {
-        list.push_back({m.slot, m.name});
+uint8_t PlayerCount(const State& s) {
+    uint8_t count = s.localPlayers;
+    for (const auto& member : s.members) count += member.players;
+    return count;
+}
+
+void CompactSlots(State& s) {
+    uint8_t next = s.localPlayers;
+    for (auto& member : s.members) {
+        member.slot = next;
+        next += member.players;
     }
+}
+
+std::vector<Member> HostMembersLocked(const State& s) {
+    std::vector<Member> list;
+    auto add = [&](uint8_t first, uint8_t count, const std::string& name) {
+        for (uint8_t i = 0; i < count; ++i) {
+            list.push_back({static_cast<uint8_t>(first + i), count == 1 ? name : name + " #" + std::to_string(i + 1)});
+        }
+    };
+    add(0, s.localPlayers, Netplay::DeviceName());
+    for (const auto& m : s.members) add(m.slot, m.players, m.name);
     std::sort(list.begin(), list.end(), [](const Member& a, const Member& b) { return a.slot < b.slot; });
     return list;
 }
 
-std::vector<uint8_t> StateBody(const State& s) {
+std::vector<uint8_t> StateBody(const State& s, const HostMember& recipient) {
     Writer w;
     w.U8(s.maxPlayers);
     const auto list = HostMembersLocked(s);
@@ -499,6 +523,7 @@ std::vector<uint8_t> StateBody(const State& s) {
     }
     w.Str(s.roomName);
     w.U32(NowMs());
+    if (s.networkOnly) w.U8(recipient.slot);
     return w.data;
 }
 
@@ -507,6 +532,7 @@ std::vector<uint8_t> StartBody(const State& s, const HostMember& member) {
     w.U64(s.plan.sessionId);
     w.U8(s.plan.players);
     w.U8(member.slot);
+    if (s.networkOnly) w.U8(s.plan.ports.starts);
     w.U8(static_cast<uint8_t>(s.plan.inputDelay));
     w.U8(static_cast<uint8_t>(s.plan.saveFile));
     w.U8(static_cast<uint8_t>(s.plan.names.size()));
@@ -555,7 +581,7 @@ std::vector<uint8_t> RoomInfoBody(const State& s) {
     w.Str(s.roomName);
     w.Str(Netplay::DeviceName());
     w.U8(s.maxPlayers);
-    w.U8(static_cast<uint8_t>(1 + s.members.size()));
+    w.U8(PlayerCount(s));
     w.U8(s.phase == Phase::Hosting ? 1 : 0);
     // Every address this device has (LAN and Tailscale): whoever joins remembers them all, so
     // the room is found again from elsewhere, where broadcasts don't reach.
@@ -564,11 +590,13 @@ std::vector<uint8_t> RoomInfoBody(const State& s) {
         w.U32(s.ownIps[i]);
     }
     WriteSharedDevices(w);
+    if (s.networkOnly) w.U8(kSharedPorts);
     return w.data;
 }
 
 // ---------------------------------------------------------------- host
 void HostPacketLocked(State& s, const Netplay::Address& from, uint8_t type, uint64_t roomId, Reader& r) {
+    if (s.networkOnly && Netplay::Relay::IsRelayAddress(from)) return;
     if (type == kDiscover) {
         LearnLocked(s, from.ip);  // someone looking for rooms over Tailscale runs the game too
         ReadSharedLocked(s, r);
@@ -583,23 +611,27 @@ void HostPacketLocked(State& s, const Netplay::Address& from, uint8_t type, uint
         const std::string name = r.Str();
         const uint32_t nonce = r.U32();
         const std::string build = r.Str();
+        const bool shared = r.pos < r.n && r.U8() == kSharedPorts;
+        const uint8_t requested = shared ? r.U8() : 1;
+        const bool compatible = !r.bad && shared == s.networkOnly && requested >= 1 && requested <= 3;
         Writer reply;
         if (member == s.members.end()) {
             // Everyone must run the same game: vanilla, or the same mod's codes (Gecko::BuildIdentity).
             const bool sameBuild = !r.bad && build == Gecko::BuildIdentity();
-            if (s.phase != Phase::Hosting || 1 + s.members.size() >= s.maxPlayers || !sameBuild) {
-                reply.U8(!sameBuild ? 3 : s.phase != Phase::Hosting ? 2 : 1);  // other build / started / full
+            if (!compatible || s.phase != Phase::Hosting || PlayerCount(s) + requested > s.maxPlayers || !sameBuild) {
+                reply.U8(!compatible ? 4 : !sameBuild ? 3 : s.phase != Phase::Hosting ? 2 : 1);  // other build / started / full
                 reply.U8(0);
                 reply.U32(nonce);
                 Send(s, from, kJoinReply, s.roomId, reply.data);
                 return;
             }
-            uint8_t slot = 1;
+            uint8_t slot = s.networkOnly ? PlayerCount(s) : 1;
             while (std::any_of(s.members.begin(), s.members.end(), [&](const HostMember& m) { return m.slot == slot; })) {
                 ++slot;
             }
             HostMember added;
             added.slot = slot;
+            added.players = requested;
             added.name = name.empty() ? "Player" : name;
             added.address = from;
             added.nonce = nonce;
@@ -610,12 +642,13 @@ void HostPacketLocked(State& s, const Netplay::Address& from, uint8_t type, uint
                     Netplay::ToString(from).c_str());
             RememberHost(from);  // so this device also finds that one's rooms later
         }
+        if (!compatible || member->players != requested) return;
         reply.U8(0);
         reply.U8(member->slot);
         reply.U32(nonce);
         Send(s, from, kJoinReply, s.roomId, reply.data);
         for (const auto& m : s.members) {
-            Send(s, m.address, kState, s.roomId, StateBody(s));
+            Send(s, m.address, kState, s.roomId, StateBody(s, m));
         }
         return;
     }
@@ -625,9 +658,15 @@ void HostPacketLocked(State& s, const Netplay::Address& from, uint8_t type, uint
     member->lastHeard = Clock::now();
     if (type == kLeave) {
         RT_LOGF(RT_TAG_RUNTIME, "netplay: %s left the room\n", member->name.c_str());
+        if (s.phase != Phase::Hosting) {
+            s.phase = Phase::Failed;
+            s.message = "A device left during startup. Open a new room.";
+            return;
+        }
         s.members.erase(member);
+        if (s.networkOnly) CompactSlots(s);
         for (const auto& m : s.members) {
-            Send(s, m.address, kState, s.roomId, StateBody(s));
+            Send(s, m.address, kState, s.roomId, StateBody(s, m));
         }
         return;
     }
@@ -669,8 +708,9 @@ void HostTickLocked(State& s) {
         const size_t before = s.members.size();
         std::erase_if(s.members, [&](const HostMember& m) { return now - m.lastHeard > kTimeout; });
         if (s.members.size() != before) {
+            if (s.networkOnly) CompactSlots(s);
             for (const auto& m : s.members) {
-                Send(s, m.address, kState, s.roomId, StateBody(s));
+                Send(s, m.address, kState, s.roomId, StateBody(s, m));
             }
         }
     }
@@ -695,7 +735,7 @@ void HostTickLocked(State& s) {
     if (now - lastState > 500ms) {
         lastState = now;
         for (const auto& m : s.members) {
-            Send(s, m.address, kState, s.roomId, StateBody(s));
+            Send(s, m.address, kState, s.roomId, StateBody(s, m));
         }
     }
     if (s.phase == Phase::Starting) {
@@ -777,6 +817,7 @@ void MemberPacketLocked(State& s, const Netplay::Address& from, uint8_t type, ui
             LearnLocked(s, ip);
         }
         ReadSharedLocked(s, r);
+        found.room.shared = !r.bad && r.pos < r.n && r.U8() == kSharedPorts && !Netplay::Relay::IsRelayAddress(from);
         found.room.full = !accepting || found.room.players >= found.room.maxPlayers;
         found.room.address = Netplay::ToString(from);
         found.room.tailscale = Netplay::IsTailscaleIp(from.ip);
@@ -800,12 +841,13 @@ void MemberPacketLocked(State& s, const Netplay::Address& from, uint8_t type, ui
     if (type == kJoinReply && s.phase == Phase::Joining) {
         const uint8_t result = r.U8();
         const uint8_t slot = r.U8();
-        if (r.bad) {
+        if (r.U32() != s.nonce || r.bad) {
             return;
         }
         if (result != 0) {
             s.phase = Phase::Failed;
-            s.message = result == 1   ? "That room is full."
+            s.message = result == 1   ? "Not enough open player slots."
+                        : result == 4 ? "Both devices need the same LAN version."
                         : result == 3 ? "That room plays a different build. Pick the same one (vanilla or the same mod) "
                                         "in the launcher's Mods tab."
                                       : "That room has already started.";
@@ -833,8 +875,13 @@ void MemberPacketLocked(State& s, const Netplay::Address& from, uint8_t type, ui
         }
         const std::string name = r.Str();
         const uint32_t hostTime = r.U32();
+        const uint8_t first = s.networkOnly ? r.U8() : s.localSlot;
         if (r.bad) {
             return;
+        }
+        if (s.networkOnly) {
+            if (!first || first + s.localPlayers > count || count > 4) return;
+            s.localSlot = first;
         }
         s.hostTime = hostTime;
         s.hostTimeAt = Clock::now();
@@ -861,9 +908,13 @@ void MemberPacketLocked(State& s, const Netplay::Address& from, uint8_t type, ui
         plan.sessionId = r.U64();
         plan.players = r.U8();
         plan.localSlot = r.U8();
+        if (s.networkOnly) plan.ports.starts = r.U8();
+        if (!plan.localSlot || !plan.ports.Valid(plan.players, plan.localSlot) ||
+            plan.ports.Count(plan.localSlot, plan.players) != s.localPlayers) return;
         plan.inputDelay = r.U8();
         plan.saveFile = r.U8();
         const uint8_t names = r.U8();
+        if (names != plan.players) return;
         for (uint8_t i = 0; i < names; ++i) {
             plan.names.push_back(r.Str());
         }
@@ -943,6 +994,10 @@ void MemberTickLocked(State& s) {
         w.Str(Netplay::DeviceName());
         w.U32(s.nonce);
         w.Str(Gecko::BuildIdentity());
+        if (s.networkOnly) {
+            w.U8(kSharedPorts);
+            w.U8(s.localPlayers);
+        }
         Send(s, s.hostAddress, kJoin, s.joinRoomId, w.data);
         if (now - s.startedAt > kTimeout) {
             s.phase = Phase::Failed;
@@ -1050,6 +1105,8 @@ void StopLocked(State& s, std::unique_lock<std::mutex>& lock) {
     s.phase = Phase::Off;
     s.roomId = 0;
     s.joinRoomId = 0;
+    s.networkOnly = false;
+    s.localPlayers = 1;
     s.members.clear();
     s.rooms.clear();
     s.roomMembers.clear();
@@ -1142,6 +1199,7 @@ Snapshot Get() {
     snap.message = s.message;
     snap.roomName = s.roomName;
     snap.maxPlayers = s.maxPlayers;
+    snap.localPlayers = s.localPlayers;
     snap.localSlot = s.roomId != 0 ? 0 : s.localSlot;
     snap.members = s.roomId != 0 ? HostMembersLocked(s) : s.roomMembers;
     for (auto it = s.rooms.rbegin(); it != s.rooms.rend(); ++it) {
@@ -1150,13 +1208,15 @@ Snapshot Get() {
     return snap;
 }
 
-void Host(uint8_t maxPlayers, int saveFile) {
+void Host(uint8_t maxPlayers, int saveFile, bool networkOnly, uint8_t localPlayers) {
     State& s = S();
     std::unique_lock<std::mutex> lock(s.mutex);
     StopLocked(s, lock);
     std::random_device random;
     s.roomId = (static_cast<uint64_t>(random()) << 32) | random() | 1u;
     s.maxPlayers = std::clamp<uint8_t>(maxPlayers, 2, 4);
+    s.networkOnly = networkOnly;
+    s.localPlayers = networkOnly ? std::clamp<uint8_t>(localPlayers, 1, s.maxPlayers - 1) : 1;
     s.saveFile = saveFile;
     s.roomName = Netplay::DeviceName() + "'s room";
     s.message.clear();
@@ -1229,13 +1289,21 @@ std::vector<std::string> OwnAddresses() {
     return list;
 }
 
-void Join(uint64_t roomId) {
+void Join(uint64_t roomId, uint8_t localPlayers) {
     State& s = S();
     std::lock_guard<std::mutex> lock(s.mutex);
     const auto it = std::find_if(s.rooms.begin(), s.rooms.end(), [&](const FoundRoom& f) { return f.room.id == roomId; });
     if (it == s.rooms.end() || s.phase != Phase::Browsing) {
         return;
     }
+    if (!localPlayers || localPlayers > 3 || (localPlayers > 1 && !it->room.shared) ||
+        it->room.players + localPlayers > it->room.maxPlayers) {
+        s.message = "Not enough open player slots.";
+        s.phase = Phase::Failed;
+        return;
+    }
+    s.networkOnly = it->room.shared;
+    s.localPlayers = localPlayers;
     s.hostAddress = it->address;
     s.joinRoomId = roomId;
     s.joinHostIps = it->hostIps;
@@ -1266,22 +1334,23 @@ void Start() {
     plan.sessionId = (static_cast<uint64_t>(random()) << 32) | random() | 1u;
     // Slots are handed out in join order; renumber so they are contiguous.
     std::sort(s.members.begin(), s.members.end(), [](const HostMember& a, const HostMember& b) { return a.slot < b.slot; });
+    CompactSlots(s);
     uint32_t worstRtt = 0;
     for (size_t i = 0; i < s.members.size(); ++i) {
-        s.members[i].slot = static_cast<uint8_t>(i + 1);
         s.members[i].chunks.assign((blob.size() + kChunk - 1) / kChunk, false);
         s.members[i].started = s.members[i].ready = false;
         worstRtt = std::max(worstRtt, s.members[i].rttMs);
     }
-    plan.players = static_cast<uint8_t>(1 + s.members.size());
+    plan.players = PlayerCount(s);
+    if (s.networkOnly) {
+        plan.ports.starts = 1;
+        for (const auto& m : s.members) plan.ports.starts |= 1u << m.slot;
+    }
     plan.localSlot = 0;
     // Enough frames of input delay to cover half a round trip (clients' input goes through the host).
     plan.inputDelay = std::clamp<uint32_t>((worstRtt / 2 + 12 + 16) / 17, 2, 8);
     plan.saveFile = s.saveFile;
-    plan.names = {Netplay::DeviceName()};
-    for (const auto& m : s.members) {
-        plan.names.push_back(m.name);
-    }
+    for (const auto& player : HostMembersLocked(s)) plan.names.push_back(player.name);
     FillPlanFiles(plan, blob, manifest);
     s.plan = plan;
     s.blob = std::move(blob);

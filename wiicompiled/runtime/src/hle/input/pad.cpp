@@ -4,6 +4,7 @@
 #include "input_bindings.h"
 #include "wii_remote_input.h"
 #include "frame_input.h"
+#include "netplay_session.h"
 #include "runtime_config.h"
 #include "touch_pad.h"
 
@@ -326,7 +327,8 @@ extern "C" void PAD__ControlMotor_HLE(int32_t chan, uint32_t command)
     if (command == PAD_MOTOR_RUMBLE && !g_rumbleEnabled.load(std::memory_order_relaxed)) {
         command = PAD_MOTOR_STOP;
     }
-    PADControlMotor(chan, command);
+    const int local = NetplaySession::LocalPort(chan);
+    if (local >= 0) PADControlMotor(local, command);
 }
 // Brawl (RSBE01): GameCube controllers are its main input.
 PPC_NATIVE_OVERRIDE_VOID(802162A4, PAD__ControlMotor_HLE, (int32_t chan, uint32_t command), (chan, command));

@@ -126,6 +126,7 @@ bool Restart(const NetplayLobby::Plan& plan) {
     std::ofstream session(SessionFile(), std::ios::trunc);
     session << "created=" << static_cast<long long>(std::time(nullptr)) << "\n";
     session << "id=" << plan.sessionId << "\n";
+    session << "ports=" << static_cast<int>(plan.ports.starts) << "\n";
     session << "slot=" << static_cast<int>(plan.localSlot) << "\n";
     session << "players=" << static_cast<int>(plan.players) << "\n";
     session << "delay=" << plan.inputDelay << "\n";
@@ -194,12 +195,13 @@ bool TakePendingSession(NetplaySession::Config& config, int& saveFile) {
     }
     config = {};
     config.sessionId = std::strtoull(values["id"].c_str(), nullptr, 10);
+    config.ports.starts = static_cast<uint8_t>(std::atoi(values["ports"].c_str()));
     config.localSlot = static_cast<uint8_t>(std::atoi(values["slot"].c_str()));
     config.playerCount = static_cast<uint8_t>(std::atoi(values["players"].c_str()));
     config.inputDelay = static_cast<uint32_t>(std::atoi(values["delay"].c_str()));
     config.host = values["host"];
     saveFile = std::atoi(values["file"].c_str());
-    if (config.sessionId == 0 || config.playerCount < 2 || config.localSlot >= config.playerCount ||
+    if (config.sessionId == 0 || !config.ports.Valid(config.playerCount, config.localSlot) ||
         config.inputDelay == 0 || (config.localSlot != 0 && config.host.empty())) {
         return false;
     }

@@ -22,6 +22,9 @@
 #include "runtime_log.h"
 
 #include <xxhash.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <mbedtls/sha256.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -298,6 +301,14 @@ const std::string& SetupProblem() {
     return g_setupProblem;
 }
 
+std::string ActiveSdFolder() {
+    const auto codes = FindCodes();
+    const auto sd = RuntimeConfigFile::ApplicationDataDirectory() / "SD";
+    if (!codes || codes->parent_path().parent_path() != sd) return {};
+    const auto folder = codes->parent_path().filename().u8string();
+    return std::string(folder.begin(), folder.end());
+}
+
 std::string BuildIdentity() {
     static const std::string identity = [] {
         const auto codesPath = FindCodes();
@@ -325,7 +336,18 @@ void Install() {
             RT_LOGF(RT_TAG_MOD, "[gecko] '%s' is not a Gecko code list\n", reinterpret_cast<const char*>(codesPath->u8string().c_str()));
             return;
         }
-        if (const auto gameConfig = FindFile(codesPath->parent_path(), "gc.txt")) config = ReadGameConfig(*gameConfig);
+        const auto folder = codesPath->parent_path();
+        auto gameConfig = FindFile(folder, "gc.txt");
+#if defined(__linux__) && !defined(__ANDROID__)
+        // Also accept the Wii layout SD/codes/RSBE01.GCT + SD/PROJECTM/pf.
+        if (!gameConfig) gameConfig = FindFile(folder, "gameconfig.txt");
+        if (!gameConfig && Lower(folder.filename().string()) == "codes" &&
+            folder.parent_path() == RuntimeConfigFile::ApplicationDataDirectory() / "SD") {
+            gameConfig = FindFile(folder.parent_path(), "gc.txt");
+            if (!gameConfig) gameConfig = FindFile(folder.parent_path(), "gameconfig.txt");
+        }
+#endif
+        if (gameConfig) config = ReadGameConfig(*gameConfig);
         if (codes.size() > config.codeListEnd - config.codeListStart || !Memory::Contains(config.codeListStart, codes.size())) {
             RT_LOGF(RT_TAG_MOD, "[gecko] %zu bytes of codes do not fit 0x%08X..0x%08X\n", codes.size(), config.codeListStart,
                     config.codeListEnd);
@@ -370,6 +392,22 @@ void Install() {
 }
 
 std::vector<Cheat>& Cheats() { return g_cheats; }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+// Same US list as Android ModDiagnostics. Check the installed list, never a folder name.
+bool NeedsUniverseCompatibility() {
+    if (g_modCodes.size() != 93789) return false;
+    static constexpr uint8_t expected[] = {
+        0x36, 0xdf, 0xf1, 0x3a, 0xf1, 0xce, 0x85, 0xf3,
+        0xb8, 0x6a, 0x97, 0x2d, 0x32, 0x9b, 0xba, 0x54,
+        0x04, 0xf2, 0x37, 0x05, 0x50, 0xcc, 0x6b, 0x28,
+        0x26, 0xc0, 0x74, 0x8c, 0xe8, 0x72, 0x47, 0x67,
+    };
+    uint8_t digest[32];
+    return mbedtls_sha256(g_modCodes.data(), g_modCodes.size(), digest, 0) == 0 &&
+           std::memcmp(digest, expected, sizeof(expected)) == 0;
+}
+#endif
 
 bool ModCodesInstalled() { return g_modCodes.size() > 8; }  // more than the header
 

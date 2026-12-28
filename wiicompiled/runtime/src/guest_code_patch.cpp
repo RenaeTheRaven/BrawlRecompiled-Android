@@ -5,6 +5,9 @@
 
 #include "abi_bridge.h"
 #include "guest_flat_memory.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "hle/gecko.h"
+#endif
 #include "memory.h"
 #include "ppc_interpreter.h"
 #include "recomp_mod_loader.h"
@@ -156,6 +159,12 @@ void InterpretFromEnvironment() {
     // Android apps get no environment of their own: `setprop debug.brawl.interpret <start>-<end>` before starting.
     static char property[PROP_VALUE_MAX] = {};
     if (text == nullptr && __system_property_get("debug.brawl.interpret", property) > 0) text = property;
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (text == nullptr && Gecko::NeedsUniverseCompatibility()) {
+        RT_LOGF(RT_TAG_MOD, "[mods] Smash Universe movement compatibility enabled\n");
+        text = "8070A940-80760000";
+    }
 #endif
     if (text == nullptr) return;
     char* dash = nullptr;

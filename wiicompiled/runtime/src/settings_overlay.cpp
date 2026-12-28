@@ -1735,8 +1735,9 @@ void UpdateBootShaderState() {
     g_bootShaderNotice |= queued > kBootShaderNoticeThreshold;
     if (queued == 0 || now - g_bootShaderWaitStart > kBootShaderWaitLimit) {
         g_bootShadersReady.store(true, std::memory_order_release);
-        // The title card then waits for a press (UpdateStartupPress); scripted test runs go straight on.
-        if (std::getenv("NSMBW_INPUT_SCRIPT") != nullptr || std::filesystem::exists("input_script.txt")) {
+        // LAN players already confirmed in the lobby. Dismiss the local cover on every device.
+        if (NetplaySession::LanActive() || std::getenv("NSMBW_INPUT_SCRIPT") != nullptr ||
+            std::filesystem::exists("input_script.txt")) {
             NotifyStrapInputAccepted();
         }
     }

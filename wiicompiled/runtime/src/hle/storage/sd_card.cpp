@@ -14,6 +14,7 @@
 #include "det_clock.h"
 #include "hle/gecko.h"
 #include "runtime_config.h"
+#include "netplay_session.h"
 #include "runtime_log.h"
 
 extern "C" {
@@ -57,6 +58,8 @@ std::mutex g_mutex;
 FILE* g_image = nullptr;
 uint64_t g_size = 0;
 bool g_tried = false;
+bool g_lanCard = false;
+constexpr DWORD kLanFatTime = (40u << 25) | (1u << 21) | (1u << 16);  // 2020-01-01
 fs::path g_imagePath;
 fs::path g_folder;  // empty: a plain image, nothing to sync back
 
@@ -325,6 +328,21 @@ Manifest ScanFolder(const fs::path& folder) {
     return manifest;
 }
 
+// A card installed from a zip and one copied from another device may have
+// different timestamps, empty directories and unrelated builds. Only the
+// selected build and directories containing files belong on its LAN card.
+Manifest LanManifest(const Manifest& files, const std::string& folder) {
+    Manifest result;
+    const std::string prefix = folder + "/";
+    for (const auto& [path, entry] : files) {
+        if (entry.size == kDirectory || !path.starts_with(prefix)) continue;
+        for (size_t i = path.find('/'); i != std::string::npos; i = path.find('/', i + 1))
+            result.try_emplace(path.substr(0, i), Entry{kDirectory, 0});
+        result[path] = {entry.size, kLanFatTime};
+    }
+    return result;
+}
+
 // Renamed whenever the image layout changes, so an older cached image is rebuilt.
 fs::path ManifestPath() { return fs::path(g_imagePath).concat(".fat32b.manifest"); }
 
@@ -577,7 +595,16 @@ bool OpenLocked() {
         return false;
     }
     const Manifest current = fs::is_directory(userData / "SD", ec) ? ScanFolder(userData / "SD") : Manifest{};
-    if (!current.empty()) {
+    const auto lanFolder = NetplaySession::LanActive() ? Gecko::ActiveSdFolder() : std::string{};
+    if (!lanFolder.empty()) {
+        g_lanCard = true;
+        g_folder = userData / "SD";
+        g_imagePath = userData / "Cache" / "sd_lan.raw";
+        // Always start from a fresh sparse FAT. Previous writes and cluster
+        // allocations would otherwise be visible to the game's SD driver.
+        const auto card = LanManifest(current, lanFolder);
+        if (card.empty() || !BuildImage(card)) return false;
+    } else if (!current.empty()) {
         g_folder = userData / "SD";
         g_imagePath = userData / "Cache" / "sd_card.raw";
         fs::remove(fs::path(g_imagePath).concat(".fat32.manifest"), ec);  // a full-copy card from before 0.5.1: rebuilt
@@ -636,7 +663,7 @@ extern "C" DRESULT disk_ioctl(BYTE, BYTE command, void* buffer) {
     }
 }
 
-extern "C" DWORD get_fattime() { return FatTime(std::time(nullptr)); }
+extern "C" DWORD get_fattime() { return g_lanCard ? kLanFatTime : FatTime(std::time(nullptr)); }
 
 namespace SdCard {
 
@@ -672,6 +699,10 @@ void Shutdown() {
     if (!g_image) return;
     std::fclose(g_image);
     g_image = nullptr;
+    if (g_lanCard) {
+        CloseHostFiles();  // session writes never replace the installed mod
+        return;
+    }
     if (g_folder.empty()) return;
     g_fatfsDisk = OpenFile(g_imagePath, "r+b");
     if (!g_fatfsDisk) return;
