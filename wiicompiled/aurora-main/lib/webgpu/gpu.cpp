@@ -667,8 +667,12 @@ bool initialize(AuroraBackend auroraBackend) {
       return false;
     }
   }
-  {
+  // Keep normal adapter selection first. Some Android drivers may only
+  // expose the lower WebGPU compatibility feature level.
+  auto featureLevel = wgpu::FeatureLevel::Undefined;
+  for (;;) {
     const wgpu::RequestAdapterOptions options{
+        .featureLevel = featureLevel,
         .powerPreference = wgpu::PowerPreference::HighPerformance,
         .backendType = backend,
         .compatibleSurface = g_surface,
@@ -692,10 +696,22 @@ bool initialize(AuroraBackend auroraBackend) {
       SDL_SetError("Graphics adapter request did not complete within its startup deadline");
       return false;
     }
-    if (!g_adapter) {
-      Log.error("No {} adapter is available on this system", magic_enum::enum_name(backend));
-      return false;
+    if (g_adapter) {
+      if (featureLevel == wgpu::FeatureLevel::Compatibility) {
+        Log.info("Vulkan compatibility adapter selected");
+        SDL_ClearError();
+      }
+      break;
     }
+#if defined(__ANDROID__)
+    if (backend == wgpu::BackendType::Vulkan && featureLevel == wgpu::FeatureLevel::Undefined) {
+      Log.warn("Retrying Vulkan with WebGPU compatibility limits");
+      featureLevel = wgpu::FeatureLevel::Compatibility;
+      continue;
+    }
+#endif
+    Log.error("No {} adapter is available on this system", magic_enum::enum_name(backend));
+    return false;
   }
   g_adapter.GetInfo(&g_adapterInfo);
   g_backendType = g_adapterInfo.backendType;

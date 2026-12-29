@@ -65,6 +65,10 @@ android {
             applicationIdSuffix '.lan'
             versionNameSuffix '-lan-test.1'
             manifestPlaceholders = [appLabel: 'Brawl Recompiled LAN Test']
+        } else if (regions && project.hasProperty('vulkanTest')) {
+            applicationIdSuffix '.vulkantest'
+            versionNameSuffix '-vulkan-test.1'
+            manifestPlaceholders = [appLabel: 'Brawl Vulkan Test']
         } else if (regions && project.hasProperty('regionTest')) {
             applicationIdSuffix '.regions'
             versionNameSuffix '-region-test'
@@ -129,7 +133,10 @@ android {
             jniLibs.srcDirs = [project.findProperty('lanTest') ?: (dualDir ? "$dualDir/jniLibs" : palDir ? "$palDir/jniLibs" : onDeviceBuilder ? '../native-builder/jniLibs' : '../native/jniLibs')]
             assets.srcDirs = [dualDir ? "$dualDir/assets" : palDir ? "$palDir/assets" : onDeviceBuilder ? '../native-builder/assets' : '../native/assets']
             if (mali) assets.srcDirs = ["$mali/assets"]
-            if (regions) assets.srcDir regions
+            if (regions && project.hasProperty('vulkanTest')) {
+                // Both regions carry the patched renderer in this staged asset tree.
+                assets.srcDirs = [regions]
+            } else if (regions) assets.srcDir regions
         }
     }
 

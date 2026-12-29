@@ -776,7 +776,8 @@ constexpr std::array PreferredBackendOrder{
 // #ifdef DAWN_ENABLE_BACKEND_OPENGLES
 //     BACKEND_OPENGLES,
 // #endif
-#ifdef DAWN_ENABLE_BACKEND_NULL
+// Android gameplay requires a real presentation surface.
+#if defined(DAWN_ENABLE_BACKEND_NULL) && !defined(__ANDROID__)
     BACKEND_NULL,
 #endif
 };
