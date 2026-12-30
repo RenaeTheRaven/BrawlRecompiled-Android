@@ -321,10 +321,10 @@ public final class LauncherActivity extends Activity {
                     zip.putNextEntry(new ZipEntry("mod-diagnostics.txt"));
                     zip.write(AppFiles.modReport(this).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     zip.closeEntry();
-                    final File builderLog = com.wither.nsmbw.build.DeviceBuilder.logFile(this);
-                    if (builderLog.isFile()) addLogFile(zip, builderLog, "builder/build.log");
                     final File runtimeLogs = new File(AppFiles.dataDir(this), "Logs");
-                    if (runtimeLogs.isDirectory()) addLogTree(zip, runtimeLogs, runtimeLogs, "runtime/");
+                    if (runtimeLogs.isDirectory()) LogArchive.addLogTree(zip, runtimeLogs, runtimeLogs, "runtime/");
+                    final File builderLog = com.wither.nsmbw.build.DeviceBuilder.logFile(this);
+                    if (builderLog.isFile()) LogArchive.addLogFile(zip, builderLog, "builder/build.log");
                 }
                 runOnUiThread(() -> Toast.makeText(this, "Logs saved. You can find the ZIP where you chose to save it.", Toast.LENGTH_LONG).show());
             } catch (Exception e) {
@@ -332,29 +332,6 @@ public final class LauncherActivity extends Activity {
                         .setPositiveButton("OK", null).show());
             }
         }, "export-logs").start();
-    }
-
-    private static void addLogFile(ZipOutputStream zip, File file, String name) throws IOException {
-        zip.putNextEntry(new ZipEntry(name));
-        try (InputStream in = new BufferedInputStream(new java.io.FileInputStream(file))) {
-            byte[] buffer = new byte[16 * 1024];
-            int n;
-            while ((n = in.read(buffer)) >= 0) if (n > 0) zip.write(buffer, 0, n);
-        }
-        zip.closeEntry();
-    }
-
-    private static void addLogTree(ZipOutputStream zip, File root, File current, String prefix) throws IOException {
-        final File[] children = current.listFiles();
-        if (children == null) return;
-        java.util.Arrays.sort(children);
-        for (File child : children) {
-            if (child.isDirectory()) addLogTree(zip, root, child, prefix);
-            else if (child.isFile()) {
-                String relative = root.toPath().relativize(child.toPath()).toString().replace(File.separatorChar, '/');
-                addLogFile(zip, child, prefix + relative);
-            }
-        }
     }
 
     /** Network play: the game asked to be started again into a LAN session. */
