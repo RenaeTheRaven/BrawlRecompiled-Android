@@ -2,6 +2,7 @@
 #if defined(__ANDROID__)
 #include <time.h>
 #include "mali_frame_stats.h"
+#include "mali_cpu_profile.h"
 #endif
 #include "guest_code_patch.h"
 #include "hle/gecko.h"
@@ -1066,6 +1067,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
 #if defined(__ANDROID__)
         static const bool diagnostic = std::getenv("BRAWL_MALI_DIAGNOSTIC") != nullptr;
         static MaliFrameStats perf;
+        static const bool sampling = diagnostic && MaliCpu::Start();
         if (diagnostic) {
             timespec cpu{};
             if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu) == 0)
@@ -1116,6 +1118,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
                         times.frames, perf.percentile(50), perf.percentile(95), perf.cpuMs / n,
                         perf.presentMs / n, perf.peak, perf.queued, perf.created);
                 perf.resetWindow();
+                MaliCpu::Report(sampling);
             }
 #endif
             SamplingProfilerReport();

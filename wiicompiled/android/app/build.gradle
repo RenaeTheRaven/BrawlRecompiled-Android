@@ -59,7 +59,7 @@ android {
         buildConfigField 'boolean', 'MALI_DIAGNOSTIC', mali ? 'true' : 'false'
         if (mali) {
             applicationIdSuffix '.mali'
-            versionNameSuffix '-mali-test.2'
+            versionNameSuffix '-mali-test.3'
             manifestPlaceholders = [appLabel: 'Brawl Mali Diagnostics']
         } else if (project.hasProperty('lanTest')) {
             applicationIdSuffix '.lan'
@@ -87,7 +87,7 @@ android {
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 34
-        versionCode (mali ? 35 : 34)
+        versionCode (mali ? 36 : 34)
         versionName '0.5.17-android'
         ndk {
             abiFilters 'arm64-v8a'
