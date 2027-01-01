@@ -16,6 +16,9 @@ extern "C" void aurora_spm_vtx_state(uint8_t* desc26, uint8_t* fmt8x26x3);
 // The display-list scan cache validates a cached scan against the live guest
 // bytes with a 64-bit XXH3 digest (see GxDisplayListScanCache::CanReuse).
 #include <xxhash.h>
+#if defined(__ANDROID__)
+#include "gx_layout_key.h"
+#endif
 
 namespace aurora::gx::fifo {
 bool in_display_list();
@@ -535,6 +538,7 @@ static bool DlStatsEnabled() {
     static const bool enabled = [] {
         if (const char* env = std::getenv("BRAWL_DL_STATS")) return env[0] == '1';
 #if defined(__ANDROID__)
+        if (std::getenv("BRAWL_MALI_DIAGNOSTIC")) return true;
         char value[PROP_VALUE_MAX] = {};
         return __system_property_get("debug.brawl.dlstats", value) > 0 && value[0] == '1';
 #else
@@ -564,6 +568,16 @@ static uint64_t HashScanLayoutState() {
         return g_hleGxState.vtxLayoutHash;
     }
     ++s_dlStats.layoutRehash;
+#if defined(__ANDROID__)
+    // Never switch key algorithms while the per-thread scan cache is live.
+    static const bool testLayoutKey = std::getenv("BRAWL_MALI_DIAGNOSTIC") != nullptr;
+    if (testLayoutKey) {
+        g_hleGxState.vtxLayoutHash = GxDisplayListScanCache::LayoutKey(
+            g_hleGxState.vtxDesc, g_hleGxState.vtxAttrFmt);
+        g_hleGxState.vtxLayoutHashDirty = false;
+        return g_hleGxState.vtxLayoutHash;
+    }
+#endif
     uint64_t hash = 1469598103934665603ull;
     auto mix = [&hash](uint32_t value) {
         hash ^= static_cast<uint64_t>(value);
